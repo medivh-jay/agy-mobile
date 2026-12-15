@@ -79,6 +79,7 @@ const StreamingRainbowFrame: React.FC<{
   const rotation = useSharedValue(0);
   const glowOpacity = useSharedValue(active ? 1 : 0);
   const [mountGlow, setMountGlow] = useState(active);
+  const [boxSize, setBoxSize] = useState({ w: 360, h: 180 });
 
   useEffect(() => {
     if (active) {
@@ -115,11 +116,28 @@ const StreamingRainbowFrame: React.FC<{
     transform: [{ rotate: `${rotation.value}deg` }],
   }));
 
+  // Circumscribing square guarantees 100% edge coverage at every angle & any expanded card height
+  const diag = Math.ceil(Math.hypot(boxSize.w, boxSize.h)) + 24;
+  const spinnerLayout = {
+    width: diag,
+    height: diag,
+    left: (boxSize.w - diag) / 2,
+    top: (boxSize.h - diag) / 2,
+  };
+
   return (
-    <View style={styles.rainbowOuter}>
+    <View
+      style={styles.rainbowOuter}
+      onLayout={(e) => {
+        const { width, height } = e.nativeEvent.layout;
+        if (Math.abs(width - boxSize.w) > 2 || Math.abs(height - boxSize.h) > 2) {
+          setBoxSize({ w: width, h: height });
+        }
+      }}
+    >
       {mountGlow && (
         <Animated.View style={[styles.rainbowGlowLayer, glowWrapStyle]} pointerEvents="none">
-          <Animated.View style={[styles.rainbowSpinner, spinStyle]}>
+          <Animated.View style={[styles.rainbowSpinner, spinnerLayout, spinStyle]}>
             <LinearGradient
               colors={['#22D3EE', '#3B82F6', '#A855F7', '#EC4899', '#F59E0B', '#10B981', '#22D3EE']}
               start={{ x: 0, y: 0 }}
@@ -789,10 +807,6 @@ const styles = StyleSheet.create({
   },
   rainbowSpinner: {
     position: 'absolute',
-    width: 900,
-    height: 900,
-    top: -320,
-    left: -260,
   },
   rainbowGradient: {
     width: '100%',

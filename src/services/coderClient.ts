@@ -2118,8 +2118,9 @@ export async function fetchSessionTokenUsage(
     '    so += int(o.get("output_tokens") or 0)',
     '    sc += int(o.get("cache_read_tokens") or 0)',
     '    turns += 1',
-    'hit = round((sc / si) * 100) if si > 0 else 0',
-    'print("__SESS_USAGE__" + json.dumps({"inputTokens": si, "outputTokens": so, "cacheReadTokens": sc, "cacheHitRate": min(100, hit), "turns": turns}))',
+    'total_in = si + sc',
+    'hit = round((sc / total_in) * 100) if total_in > 0 else 0',
+    'print("__SESS_USAGE__" + json.dumps({"inputTokens": total_in, "outputTokens": so, "cacheReadTokens": sc, "cacheHitRate": min(100, hit), "turns": turns}))',
   ].join('\n');
   const raw = await runCoderPtyCommand(
     baseUrl,
