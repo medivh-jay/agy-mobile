@@ -1,0 +1,310 @@
+import {
+  ConnectionMode,
+  ConnectionStatus,
+  JsonRpcNotification,
+  JsonRpcRequest,
+  JsonRpcResponse,
+  ProtocolLogEntry,
+} from '../types/acp';
+import { decodeWsData, encodeUtf8, stripAnsi } from './coderClient';
+
+export interface AcpClientConfig {
+  mode: ConnectionMode;
+  endpoint: string;
+  token?: string;
+  headers?: Record<string, string>;
+}
+
+type RNWebSocketConstructor = new (
+  url: string,
+  protocols?: string | string[],
+  options?: { headers?: Record<string, string> },
+) => WebSocket;
+
+type NotificationHandler = (notification: JsonRpcNotification) => void;
+type ServerRequestHandler = (request: JsonRpcRequest) => void;
+type StatusHandler = (status: ConnectionStatus, latencyMs: number, errorMessage?: string) => void;
+type LogHandler = (entry: ProtocolLogEntry) => void;
+
+/**
+ * Real Antigravity ACP v1 WebSocket JSON-RPC 2.0 Client.
+ * Supports:
+ * - Standard WebSocket / SSH Tunnel / LAN Bridge (`agy-acp-bridge`)
+ * - Coder PTY WebSocket (`mode: 'coder-pty'`) talking directly to `agy acp --stdio`
+ */
+export class AgyAcpClient {
+  private config: AcpClientConfig;
+  private ws: WebSocket | null = null;
+  private requestId = 1;
+  private pending = new Map<
+    number | string,
+    { resolve: (v: unknown) => void; reject: (e: Error) => void }
+  >();
+  private notificationHandlers = new Set<NotificationHandler>();
+  private serverRequestHandlers = new Set<ServerRequestHandler>();
+  private statusHandlers = new Set<StatusHandler>();
+  private logHandlers = new Set<LogHandler>();
+  private pingTimer: ReturnType<typeof setInterval> | null = null;
+  private status: ConnectionStatus = 'disconnected';
+  private latencyMs = 0;
+  private lineBuffer = '';
+
+  constructor(config: AcpClientConfig) {
+    this.config = config;
+  }
+
+  public updateConfig(next: Partial<AcpClientConfig>) {
+    this.config = { ...this.config, ...next };
+  }
+
+  public getConfig(): AcpClientConfig {
+    return this.config;
+  }
+
+  public isConnected(): boolean {
+    return this.ws !== null && this.ws.readyState === WebSocket.OPEN;
+  }
+
+  public onNotification(handler: NotificationHandler): () => void {
+    this.notificationHandlers.add(handler);
+    return () => this.notificationHandlers.delete(handler);
+  }
+
+  public onServerRequest(handler: ServerRequestHandler): () => void {
+    this.serverRequestHandlers.add(handler);
+    return () => this.serverRequestHandlers.delete(handler);
+  }
+
+  public onStatus(handler: StatusHandler): () => void {
+    this.statusHandlers.add(handler);
+    handler(this.status, this.latencyMs);
+    return () => this.statusHandlers.delete(handler);
+  }
+
+  public onLog(handler: LogHandler): () => void {
+    this.logHandlers.add(handler);
+    return () => this.logHandlers.delete(handler);
+  }
+
+  private emitStatus(status: ConnectionStatus, latencyMs = this.latencyMs, errorMessage?: string) {
+    this.status = status;
+    this.latencyMs = latencyMs;
+    this.statusHandlers.forEach((fn) => fn(status, latencyMs, errorMessage));
+  }
+
+  private emitLog(direction: 'in' | 'out', method: string, payload: unknown) {
+    const timestamp = new Date().toTimeString().slice(0, 8);
+    const entry: ProtocolLogEntry = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      direction,
+      timestamp,
+      method,
+      payload: typeof payload === 'string' ? payload : JSON.stringify(payload ?? {}),
+    };
+    this.logHandlers.forEach((fn) => fn(entry));
+  }
+
+  private dispatchJsonMessage(line: string) {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+
+    // Extract JSON object even if PTY prefixed control text
+    const jsonStart = trimmed.indexOf('{');
+    if (jsonStart < 0) return;
+    const candidate = trimmed.slice(jsonStart);
+
+    try {
+      const msg = JSON.parse(candidate);
+      if (msg.jsonrpc !== '2.0') return;
+
+      // Response to our outgoing request
+      if (msg.id !== undefined && msg.method === undefined) {
+        const waiter = this.pending.get(msg.id);
+        if (waiter) {
+          this.pending.delete(msg.id);
+          const res = msg as JsonRpcResponse;
+          this.emitLog('in', `res#${res.id}`, res.error ?? res.result);
+          if (res.error) {
+            waiter.reject(new Error(res.error.message || `RPC Error ${res.error.code}`));
+          } else {
+            waiter.resolve(res.result);
+          }
+        }
+        return;
+      }
+
+      // Server -> Client RPC Request (e.g. session/request_permission)
+      if (msg.id !== undefined && typeof msg.method === 'string') {
+        this.emitLog('in', `req:${msg.method}`, msg.params ?? {});
+        this.serverRequestHandlers.forEach((fn) => fn(msg as JsonRpcRequest));
+        return;
+      }
+
+      // Server -> Client Notification (e.g. session/update)
+      if (typeof msg.method === 'string') {
+        this.emitLog('in', msg.method, msg.params ?? {});
+        this.notificationHandlers.forEach((fn) => fn(msg as JsonRpcNotification));
+      }
+    } catch {
+      // Ignore non-JSON PTY banner/prompt lines
+    }
+  }
+
+  public connect() {
+    this.disconnect();
+    this.lineBuffer = '';
+
+    if (!this.config.endpoint.trim()) {
+      this.emitStatus('disconnected', 0, '未配置 WebSocket 地址');
+      return;
+    }
+
+    this.emitStatus('connecting', 0);
+
+    try {
+      const base = this.config.endpoint.trim();
+      const isCoderPty = this.config.mode === 'coder-pty';
+      const url =
+        !isCoderPty && this.config.token
+          ? `${base}${base.includes('?') ? '&' : '?'}token=${encodeURIComponent(this.config.token)}`
+          : base;
+
+      const headers = this.config.headers ? { ...this.config.headers } : undefined;
+      const WS = WebSocket as unknown as RNWebSocketConstructor;
+      const ws = headers ? new WS(url, undefined, { headers }) : new WebSocket(url);
+      if (isCoderPty) {
+        ws.binaryType = 'arraybuffer';
+      }
+      this.ws = ws;
+
+      const connectStart = Date.now();
+
+      ws.onopen = () => {
+        const rtt = Math.max(1, Date.now() - connectStart);
+        this.emitStatus('connected', rtt);
+        if (!isCoderPty) {
+          this.startPingLoop();
+        }
+      };
+
+      ws.onmessage = (event) => {
+        const raw = decodeWsData(event.data);
+        if (!raw) return;
+
+        if (isCoderPty) {
+          this.lineBuffer += stripAnsi(raw);
+          const parts = this.lineBuffer.split('\n');
+          this.lineBuffer = parts.pop() ?? '';
+          for (const line of parts) {
+            this.dispatchJsonMessage(line);
+          }
+        } else {
+          for (const line of raw.split('\n')) {
+            this.dispatchJsonMessage(line);
+          }
+        }
+      };
+
+      ws.onerror = (ev) => {
+        const detail = (ev as unknown as { message?: string })?.message;
+        this.emitStatus(
+          'disconnected',
+          0,
+          detail ? `WebSocket 连接失败: ${detail}` : 'WebSocket 连接失败，请检查地址、Token 或网络',
+        );
+      };
+
+      ws.onclose = (ev) => {
+        this.stopPingLoop();
+        const reason = ev.reason || (ev.code === 4001 ? '鉴权 Token 无效' : undefined);
+        this.emitStatus('disconnected', 0, reason);
+      };
+    } catch (err) {
+      this.emitStatus('disconnected', 0, err instanceof Error ? err.message : '连接异常');
+    }
+  }
+
+  public disconnect() {
+    this.stopPingLoop();
+    this.lineBuffer = '';
+    if (this.ws) {
+      this.ws.onopen = null;
+      this.ws.onmessage = null;
+      this.ws.onerror = null;
+      this.ws.onclose = null;
+      this.ws.close();
+      this.ws = null;
+    }
+    this.pending.forEach((p) => p.reject(new Error('连接已断开')));
+    this.pending.clear();
+  }
+
+  private startPingLoop() {
+    this.stopPingLoop();
+    const doPing = async () => {
+      if (!this.isConnected()) return;
+      const start = Date.now();
+      try {
+        await this.sendRequest('bridge.ping', {});
+        const rtt = Math.max(1, Date.now() - start);
+        this.emitStatus('connected', rtt);
+      } catch {
+        // Pure ACP endpoint without bridge.ping
+      }
+    };
+    doPing();
+    this.pingTimer = setInterval(doPing, 6000);
+  }
+
+  private stopPingLoop() {
+    if (this.pingTimer) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+  }
+
+  private writeWire(payload: unknown) {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    const serialized = JSON.stringify(payload);
+    if (this.config.mode === 'coder-pty') {
+      // Coder PTY WebSocket expects binary frame containing JSON `{ data: "..." }`
+      this.ws.send(encodeUtf8(JSON.stringify({ data: `${serialized}\n` })));
+    } else {
+      this.ws.send(serialized);
+    }
+  }
+
+  public async sendRequest<T = unknown>(
+    method: string,
+    params: Record<string, unknown> = {},
+  ): Promise<T> {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      throw new Error('未连接到 agy acp 服务端');
+    }
+    const id = this.requestId++;
+    const req: JsonRpcRequest = {
+      jsonrpc: '2.0',
+      id,
+      method,
+      params,
+    };
+    this.emitLog('out', method, params);
+
+    return new Promise<T>((resolve, reject) => {
+      this.pending.set(id, {
+        resolve: (v) => resolve(v as T),
+        reject,
+      });
+      this.writeWire(req);
+    });
+  }
+
+  public sendResponse(id: number | string, result?: unknown, error?: { code: number; message: string }) {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    const payload: JsonRpcResponse = error
+      ? { jsonrpc: '2.0', id, error }
+      : { jsonrpc: '2.0', id, result: result ?? {} };
+    this.emitLog('out', `res#${id}`, error ?? result ?? {});
+    this.writeWire(payload);
+  }
+}
