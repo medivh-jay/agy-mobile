@@ -12,7 +12,6 @@ import {
   RefreshCw,
   Smartphone,
 } from 'lucide-react-native';
-import { CommandDock } from '../components/CommandDock';
 import { TokenHeatmapCard } from '../components/TokenHeatmapCard';
 import { useAcp } from '../store/AcpContext';
 import { colors, monoFont, radii, spacing } from '../theme/tokens';
@@ -259,9 +258,6 @@ export const HubScreen: React.FC = () => {
           )}
         </View>
       </ScrollView>
-
-      {/* Bottom Floating Command Chips + Hold F6 Voice */}
-      <CommandDock showInput={false} showChips />
     </View>
   );
 };

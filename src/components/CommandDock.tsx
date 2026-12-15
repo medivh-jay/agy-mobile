@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { Image, Pressable, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import {
   RecordingPresets,
@@ -11,15 +11,17 @@ import { File as ExpoFile } from 'expo-file-system';
 import * as ImagePicker from 'expo-image-picker';
 import {
   Brain,
+  Camera,
   ChevronDown,
   Cpu,
   FileText,
   ImagePlus,
   Mic,
-  Paperclip,
+  Plus,
   Send,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Square,
   X,
 } from 'lucide-react-native';
@@ -68,6 +70,7 @@ export const CommandDock: React.FC<CommandDockProps> = ({ showInput = false, sho
   } = useAcp();
 
   const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
+  const inputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
   const [isRecording, setIsRecording] = useState(false);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
 
@@ -105,25 +108,77 @@ export const CommandDock: React.FC<CommandDockProps> = ({ showInput = false, sho
           ? colors.cyanBright
           : colors.textSecondary;
 
-  // Dynamic slash command + remote skills autocomplete
+  // All quick commands (official slash commands + discovered remote Skills)
+  const allQuickCommands = useMemo(() => {
+    const skillItems = customizations
+      .filter((c) => c.kind === 'skill')
+      .map((s) => ({ cmd: `/${s.name}`, desc: s.description || '远端 Skill' }));
+    const seen = new Set<string>();
+    return [...ALL_SLASH_SUGGESTIONS, ...skillItems].filter((item) => {
+      if (seen.has(item.cmd)) return false;
+      seen.add(item.cmd);
+      return true;
+    });
+  }, [customizations]);
+
+  // Dynamic slash command + remote skills autocomplete when typing `/`
   const slashMatches = useMemo(() => {
     if (!showInput) return [];
     const trimmed = draftInput.trimStart();
     if (!trimmed.startsWith('/') || trimmed.includes(' ')) return [];
     const q = trimmed.toLowerCase();
-    const skillItems = customizations
-      .filter((c) => c.kind === 'skill')
-      .map((s) => ({ cmd: `/${s.name}`, desc: s.description || '远端 Skill' }));
-    const combined = [...ALL_SLASH_SUGGESTIONS, ...skillItems];
-    const seen = new Set<string>();
-    return combined
-      .filter((item) => {
-        if (seen.has(item.cmd)) return false;
-        seen.add(item.cmd);
-        return item.cmd.toLowerCase().includes(q);
-      })
-      .slice(0, 6);
-  }, [showInput, draftInput, customizations]);
+    return allQuickCommands.filter((item) => item.cmd.toLowerCase().includes(q)).slice(0, 6);
+  }, [showInput, draftInput, allQuickCommands]);
+
+  const insertSlashCommand = (cmd: string) => {
+    triggerHaptic('light');
+    setAttachMenuOpen(false);
+    const trimmed = draftInput.trimStart();
+    if (!trimmed) {
+      setDraftInput(`${cmd} `);
+    } else if (/^\/\S*$/.test(trimmed)) {
+      // Replace partial /command being typed
+      setDraftInput(`${cmd} `);
+    } else if (trimmed.startsWith(`${cmd} `)) {
+      // Already prefixed with this command
+      setDraftInput(draftInput);
+    } else {
+      // Prepend selected command while preserving user's existing text
+      setDraftInput(`${cmd} ${trimmed}`);
+    }
+    setTimeout(() => inputRef.current?.focus(), 60);
+  };
+
+  const takePhoto = async () => {
+    setAttachMenuOpen(false);
+    try {
+      const perm = await ImagePicker.requestCameraPermissionsAsync();
+      if (!perm.granted) {
+        showToast('请允许访问相机以拍照附加图片', 'amber');
+        return;
+      }
+      const res = await ImagePicker.launchCameraAsync({
+        base64: true,
+        quality: 0.75,
+      });
+      if (res.canceled || !res.assets?.length) return;
+      const a = res.assets[0];
+      addAttachments([
+        {
+          id: `cam-${Date.now()}`,
+          kind: 'image',
+          name: a.fileName || `photo_${Date.now()}.jpg`,
+          mimeType: a.mimeType || 'image/jpeg',
+          uri: a.uri,
+          base64: a.base64 ?? undefined,
+          sizeBytes: a.fileSize,
+        },
+      ]);
+      triggerHaptic('light');
+    } catch (err) {
+      showToast(`拍照失败：${err instanceof Error ? err.message : String(err)}`, 'danger');
+    }
+  };
 
   const pickImages = async () => {
     setAttachMenuOpen(false);
@@ -305,7 +360,7 @@ export const CommandDock: React.FC<CommandDockProps> = ({ showInput = false, sho
                   key={item.cmd}
                   style={styles.slashRow}
                   activeOpacity={0.75}
-                  onPress={() => setDraftInput(`${item.cmd} `)}
+                  onPress={() => insertSlashCommand(item.cmd)}
                 >
                   <Text style={styles.slashCmd}>{item.cmd}</Text>
                   <Text style={styles.slashDesc} numberOfLines={1}>
@@ -384,21 +439,54 @@ export const CommandDock: React.FC<CommandDockProps> = ({ showInput = false, sho
             </ScrollView>
           )}
 
-          {/* Attach Action Bar (Image / File) */}
+          {/* Rich Attach & Quick Slash Commands Panel (never auto-sends commands) */}
           {attachMenuOpen && (
-            <View style={styles.attachMenuRow}>
-              <TouchableOpacity style={styles.attachMenuBtn} activeOpacity={0.8} onPress={pickImages}>
-                <ImagePlus size={14} color={colors.cyanBright} />
-                <Text style={styles.attachMenuText}>相册图片</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={styles.attachMenuBtn} activeOpacity={0.8} onPress={pickFiles}>
-                <FileText size={14} color={colors.emeraldGlow} />
-                <Text style={styles.attachMenuText}>本地文件</Text>
-              </TouchableOpacity>
+            <View style={styles.richPanel}>
+              {/* Section 1: Resource Attachments */}
+              <View style={styles.attachMenuRow}>
+                <TouchableOpacity style={styles.attachMenuBtn} activeOpacity={0.8} onPress={pickImages}>
+                  <ImagePlus size={14} color={colors.cyanBright} />
+                  <Text style={styles.attachMenuText}>相册图片</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={styles.attachMenuBtn} activeOpacity={0.8} onPress={takePhoto}>
+                  <Camera size={14} color={colors.purple} />
+                  <Text style={styles.attachMenuText}>拍照</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={styles.attachMenuBtn} activeOpacity={0.8} onPress={pickFiles}>
+                  <FileText size={14} color={colors.emeraldGlow} />
+                  <Text style={styles.attachMenuText}>本地文件</Text>
+                </TouchableOpacity>
+              </View>
+
+              {/* Section 2: Quick Slash Commands & Skills (fills input only) */}
+              <View style={styles.quickCmdHeader}>
+                <Sparkles size={11} color={colors.cyanBright} />
+                <Text style={styles.quickCmdLabel}>快捷指令（选中后填入输入框，不会直接发送）</Text>
+              </View>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.quickCmdScroll}
+                keyboardShouldPersistTaps="handled"
+              >
+                {allQuickCommands.map((item) => (
+                  <TouchableOpacity
+                    key={item.cmd}
+                    style={styles.quickCmdChip}
+                    activeOpacity={0.78}
+                    onPress={() => insertSlashCommand(item.cmd)}
+                  >
+                    <Text style={styles.quickCmdText}>{item.cmd}</Text>
+                    <Text style={styles.quickCmdSub} numberOfLines={1}>
+                      {item.desc}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
             </View>
           )}
 
-          {/* Full-width Input Box: Attach + Long-press real audio recording + Stop/Send */}
+          {/* Full-width Input Box: Rich '+' Attach/Commands + Long-press audio + Stop/Send */}
           <Pressable
             style={[styles.inputBox, isRecording && styles.inputBoxRecording]}
             delayLongPress={320}
@@ -410,7 +498,11 @@ export const CommandDock: React.FC<CommandDockProps> = ({ showInput = false, sho
                 style={[styles.attachTrigger, attachMenuOpen && styles.attachTriggerActive]}
                 onPress={() => setAttachMenuOpen((v) => !v)}
               >
-                <Paperclip size={16} color={attachMenuOpen ? colors.cyanBright : colors.textSecondary} />
+                {attachMenuOpen ? (
+                  <X size={16} color={colors.cyanBright} />
+                ) : (
+                  <Plus size={17} color={colors.textSecondary} />
+                )}
               </TouchableOpacity>
             )}
 
@@ -421,10 +513,11 @@ export const CommandDock: React.FC<CommandDockProps> = ({ showInput = false, sho
               </View>
             ) : (
               <TextInput
+                ref={inputRef}
                 style={styles.input}
                 value={draftInput}
                 onChangeText={setDraftInput}
-                placeholder="输入消息或 / 命令（长按录音）"
+                placeholder="输入消息或点左侧 + 选指令/附件"
                 placeholderTextColor={colors.textMuted}
                 returnKeyType="send"
                 onSubmitEditing={handleSubmit}
@@ -634,25 +727,69 @@ const styles = StyleSheet.create({
   attachTriggerActive: {
     backgroundColor: colors.blueDim,
   },
-  attachMenuRow: {
-    flexDirection: 'row',
-    gap: 8,
-  },
-  attachMenuBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
+  richPanel: {
     backgroundColor: colors.card,
+    borderRadius: radii.lg,
     borderWidth: 1,
     borderColor: colors.borderBlue,
+    padding: 10,
+    gap: 9,
+  },
+  attachMenuRow: {
+    flexDirection: 'row',
+    gap: 7,
+  },
+  attachMenuBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    backgroundColor: colors.bgElevated,
+    borderWidth: 1,
+    borderColor: colors.border,
     borderRadius: radii.md,
-    paddingHorizontal: 12,
+    paddingHorizontal: 8,
     paddingVertical: 8,
   },
   attachMenuText: {
     color: colors.textPrimary,
-    fontSize: 12,
+    fontSize: 11.5,
     fontWeight: '700',
+  },
+  quickCmdHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  quickCmdLabel: {
+    color: colors.textMuted,
+    fontSize: 10.5,
+    fontWeight: '600',
+  },
+  quickCmdScroll: {
+    gap: 7,
+    paddingRight: 4,
+  },
+  quickCmdChip: {
+    backgroundColor: colors.bgElevated,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radii.md,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    maxWidth: 150,
+    gap: 2,
+  },
+  quickCmdText: {
+    color: colors.cyanBright,
+    fontFamily: monoFont,
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  quickCmdSub: {
+    color: colors.textSecondary,
+    fontSize: 10,
   },
   attachPreviewRow: {
     gap: 8,
