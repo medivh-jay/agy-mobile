@@ -117,16 +117,11 @@ export const SwipeApprovalCard: React.FC<SwipeApprovalCardProps> = ({
             </ScrollView>
           </View>
 
-          {/* Inspect & Branch / Fork */}
+          {/* Inspect & Swipe Hint */}
           <View style={styles.auxRow}>
             <TouchableOpacity style={styles.auxBtn} activeOpacity={0.8} onPress={onInspect}>
               <Search size={13} color={colors.textSecondary} />
               <Text style={styles.auxBtnText}>查看参数</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity style={styles.auxBtn} activeOpacity={0.8} onPress={onFork}>
-              <GitFork size={13} color={colors.cyanBright} />
-              <Text style={styles.auxBtnText}>分支回溯</Text>
             </TouchableOpacity>
 
             <View style={styles.swipeHint}>
