@@ -428,6 +428,10 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [swarmWorkers, setSwarmWorkers] = useState<SwarmWorkerItem[]>([]);
   const [schedules, setSchedules] = useState<ScheduleItem[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
+  const isStreamingRef = useRef(false);
+  isStreamingRef.current = isStreaming;
+  const activeWorkspaceIdRef = useRef('');
+  activeWorkspaceIdRef.current = activeWorkspaceId;
   const [gitBranches, setGitBranches] = useState<string[]>([]);
   const [currentGitBranch, setCurrentGitBranch] = useState('');
   const [acpLaunchOptions, setAcpLaunchOptionsState] = useState<AcpLaunchOptions>({
@@ -1559,61 +1563,229 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [appendTerminal, mcpTools, showToast, workspaces]);
 
+  const syncLatestRemoteState = useCallback(async () => {
+    refreshWorkspaceData();
+
+    if (connectionModeRef.current !== 'coder-pty' || !activeCoderAgentRef.current) return;
+    const cfg = coderConfigRef.current;
+    const agentId = activeCoderAgentRef.current;
+    if (!cfg.serverUrl || !cfg.sessionToken) return;
+
+    const currentSession = activeSessionRef.current;
+
+    // 1. Refresh latest transcript for the currently open conversation (if not mid-stream)
+    if (currentSession && !isStreamingRef.current) {
+      fetchAntigravityTranscript(cfg.serverUrl, cfg.sessionToken, agentId, currentSession)
+        .then((hist) => {
+          if (hist.length > 0 && activeSessionRef.current === currentSession && !isStreamingRef.current) {
+            setStreamEvents(hist);
+          }
+        })
+        .catch(() => undefined);
+    }
+
+    // 2. Refresh projects, conversation list & daily token heatmap without clobbering active selection
+    const wsId = lastCoderWsItemRef.current?.id;
+    if (wsId) {
+      scanAntigravityProjects(
+        cfg.serverUrl,
+        cfg.sessionToken,
+        agentId,
+        wsId,
+        lastCoderWsItemRef.current?.probe?.agyVersion,
+      )
+        .then(({ projects, dailyTokens: tokensMap }) => {
+          if (Object.keys(tokensMap).length > 0) {
+            setDailyTokens(tokensMap);
+          }
+          if (projects.length > 0) {
+            setWorkspaces(projects);
+            const curWsId = activeWorkspaceIdRef.current;
+            const stillExists = projects.some((p) => p.id === curWsId);
+            if (!stillExists) {
+              setActiveWorkspaceId(projects[0].id);
+              activeCoderCwdRef.current = projects[0].cwd;
+            }
+          }
+        })
+        .catch(() => undefined);
+    }
+
+    // 3. Refresh quota, running background tasks & artifacts
+    refreshQuota();
+    refreshBackgroundTasks(currentSession ?? undefined);
+    refreshArtifacts(currentSession ?? undefined);
+  }, [refreshArtifacts, refreshBackgroundTasks, refreshQuota, refreshWorkspaceData]);
+
+  const rebuildAndConnect = useCallback(
+    (toastText?: string) => {
+      setConnectionError(null);
+      setIsStreaming(false);
+      activeStreamMsgIdRef.current = null;
+
+      if (connectionModeRef.current === 'coder-pty' && lastCoderWsItemRef.current?.agentId) {
+        const cfg = coderConfigRef.current;
+        const wsItem = lastCoderWsItemRef.current;
+        if (cfg.serverUrl && cfg.sessionToken && wsItem.agentId) {
+          const ptyUrl = buildCoderAcpPtyUrl(
+            cfg.serverUrl,
+            wsItem.agentId,
+            activeAgyBinRef.current || 'agy',
+            activeCoderCwdRef.current,
+            permissionModeRef.current === 'bypass',
+            acpLaunchOptionsRef.current,
+          );
+          setEndpoint(ptyUrl);
+          clientRef.current.updateConfig({
+            mode: 'coder-pty',
+            endpoint: ptyUrl,
+            headers: buildCoderPtyHeaders(cfg.serverUrl, cfg.sessionToken),
+          });
+          clientRef.current.connect();
+          if (toastText) showToast(toastText, 'blue');
+          return;
+        }
+      }
+
+      clientRef.current.connect();
+      if (toastText) showToast(toastText, 'blue');
+    },
+    [showToast],
+  );
+
   const initializeAcpSession = useCallback(async () => {
     const client = clientRef.current;
     if (!client.isConnected()) return;
 
-    try {
-      const initRes = await client.sendRequest<{
-        protocolVersion: number;
-        agentInfo?: { name: string; version: string };
-        authMethods?: { id: string; name: string; description?: string }[];
-      }>('initialize', {
-        protocolVersion: 1,
-        clientInfo: { name: 'agy-mobile', version: '1.0.0' },
-        clientCapabilities: {
-          fs: { readTextFile: true, writeTextFile: true },
-          terminal: true,
-        },
-      });
+    // Retry initialize up to 2 times with timeout to survive slow Coder PTY bash boot
+    let initRes: {
+      protocolVersion: number;
+      agentInfo?: { name: string; version: string };
+      authMethods?: { id: string; name: string; description?: string }[];
+    } | null = null;
+    let lastErr: unknown = null;
 
-      setServerInfo({
-        name: initRes.agentInfo?.name ?? 'Antigravity ACP',
-        version: initRes.agentInfo?.version ?? '1.0',
-        protocolVersion: initRes.protocolVersion ?? 1,
-        authMethods: initRes.authMethods ?? [],
-      });
-
-      appendTerminal(
-        'sys',
-        `已握手 ${initRes.agentInfo?.name ?? 'ACP'} v${initRes.agentInfo?.version ?? '1.0'} (protocol v${initRes.protocolVersion ?? 1})`,
-      );
-
-      await refreshWorkspaceData();
-
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (!client.isConnected()) return;
       try {
-        const listRes = await client.sendRequest<{
-          sessions?: { sessionId: string; cwd?: string; title?: string }[];
-        }>('session/list', {});
-        setAuthRequired(false);
-        const sessions = listRes.sessions ?? [];
-        if (sessions.length > 0) {
-          activeSessionRef.current = sessions[0].sessionId;
-          setActiveSessionId(sessions[0].sessionId);
-        }
-      } catch (listErr) {
-        const msg = listErr instanceof Error ? listErr.message : '';
-        if (msg.toLowerCase().includes('auth')) {
-          setAuthRequired(true);
-          appendTerminal('sys', 'ACP 服务端要求认证，请在「设置」页点击认证方式完成登录');
+        initRes = await client.sendRequest<{
+          protocolVersion: number;
+          agentInfo?: { name: string; version: string };
+          authMethods?: { id: string; name: string; description?: string }[];
+        }>(
+          'initialize',
+          {
+            protocolVersion: 1,
+            clientInfo: { name: 'agy-mobile', version: '1.0.0' },
+            clientCapabilities: {
+              fs: { readTextFile: true, writeTextFile: true },
+              terminal: true,
+            },
+          },
+          7000,
+        );
+        break;
+      } catch (err) {
+        lastErr = err;
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 900));
         }
       }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+    }
+
+    if (!initRes) {
+      const msg = lastErr instanceof Error ? lastErr.message : String(lastErr ?? 'ACP 初始化超时');
       setConnectionError(msg);
       appendTerminal('stderr', `ACP 初始化失败：${msg}`);
+      return;
     }
-  }, [appendTerminal, refreshWorkspaceData]);
+
+    setServerInfo({
+      name: initRes.agentInfo?.name ?? 'Antigravity ACP',
+      version: initRes.agentInfo?.version ?? '1.0',
+      protocolVersion: initRes.protocolVersion ?? 1,
+      authMethods: initRes.authMethods ?? [],
+    });
+
+    appendTerminal(
+      'sys',
+      `已握手 ${initRes.agentInfo?.name ?? 'ACP'} v${initRes.agentInfo?.version ?? '1.0'} (protocol v${initRes.protocolVersion ?? 1})`,
+    );
+
+    try {
+      const listRes = await client.sendRequest<{
+        sessions?: { sessionId: string; cwd?: string; title?: string }[];
+      }>('session/list', {}, 6000);
+      setAuthRequired(false);
+      const sessions = listRes.sessions ?? [];
+      // Preserve user's active session; only default to sessions[0] if none selected yet
+      if (!activeSessionRef.current && sessions.length > 0) {
+        activeSessionRef.current = sessions[0].sessionId;
+        setActiveSessionId(sessions[0].sessionId);
+      }
+
+      // Explicitly resume the active session on the newly connected agy acp process
+      const targetSessionId = activeSessionRef.current;
+      if (targetSessionId) {
+        suppressReplayRef.current = true;
+        try {
+          await client
+            .sendRequest(
+              'session/resume',
+              {
+                sessionId: targetSessionId,
+                cwd: activeCoderCwdRef.current || '.',
+              },
+              6000,
+            )
+            .catch(() =>
+              client
+                .sendRequest(
+                  'session/load',
+                  {
+                    sessionId: targetSessionId,
+                    cwd: activeCoderCwdRef.current || '.',
+                  },
+                  6000,
+                )
+                .catch(() => undefined),
+            );
+
+          // Re-apply active model & permission mode on the resumed session
+          if (activeModelIdRef.current) {
+            client
+              .sendRequest('session/set_model', {
+                sessionId: targetSessionId,
+                modelId: activeModelIdRef.current,
+              })
+              .catch(() => undefined);
+          }
+          if (permissionModeRef.current !== 'strict') {
+            client
+              .sendRequest('session/set_mode', {
+                sessionId: targetSessionId,
+                modeId: permissionModeRef.current === 'bypass' ? 'auto' : permissionModeRef.current,
+              })
+              .catch(() => undefined);
+          }
+        } finally {
+          setTimeout(() => {
+            suppressReplayRef.current = false;
+            activeStreamMsgIdRef.current = null;
+          }, 350);
+        }
+      }
+    } catch (listErr) {
+      const msg = listErr instanceof Error ? listErr.message : '';
+      if (msg.toLowerCase().includes('auth')) {
+        setAuthRequired(true);
+        appendTerminal('sys', 'ACP 服务端要求认证，请在「设置」页点击认证方式完成登录');
+      }
+    }
+
+    // Pull latest transcript, projects, diff, files, quota, tasks & artifacts
+    await syncLatestRemoteState();
+  }, [appendTerminal, syncLatestRemoteState]);
 
   const handleNotification = useCallback(
     (notif: JsonRpcNotification) => {
@@ -1837,6 +2009,15 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [showToast, triggerHaptic],
   );
 
+  const handleNotificationRef = useRef(handleNotification);
+  handleNotificationRef.current = handleNotification;
+  const handleServerRequestRef = useRef(handleServerRequest);
+  handleServerRequestRef.current = handleServerRequest;
+  const rebuildAndConnectRef = useRef(rebuildAndConnect);
+  rebuildAndConnectRef.current = rebuildAndConnect;
+  const syncLatestRemoteStateRef = useRef(syncLatestRemoteState);
+  syncLatestRemoteStateRef.current = syncLatestRemoteState;
+
   useEffect(() => {
     const client = clientRef.current;
     const offStatus = client.onStatus((status, latency, errMsg) => {
@@ -1853,34 +2034,15 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           autoReconnectTimerRef.current = null;
         }
       } else if (status === 'disconnected' && hasEverConnectedRef.current) {
+        setIsStreaming(false);
+        activeStreamMsgIdRef.current = null;
         // Automatic background reconnect with exponential backoff (2s, 4s, 8s, max 12s)
         if (autoReconnectTimerRef.current) clearTimeout(autoReconnectTimerRef.current);
         const delayMs = Math.min(12000, 2000 * Math.pow(2, Math.min(reconnectAttemptRef.current, 3)));
         reconnectAttemptRef.current += 1;
         autoReconnectTimerRef.current = setTimeout(() => {
           if (connectionStatusRef.current === 'disconnected') {
-            if (connectionModeRef.current === 'coder-pty' && lastCoderWsItemRef.current) {
-              const cfg = coderConfigRef.current;
-              const wsItem = lastCoderWsItemRef.current;
-              if (wsItem.agentId && cfg.serverUrl && cfg.sessionToken) {
-                const ptyUrl = buildCoderAcpPtyUrl(
-                  cfg.serverUrl,
-                  wsItem.agentId,
-                  activeAgyBinRef.current || 'agy',
-                  activeCoderCwdRef.current,
-                  permissionModeRef.current === 'bypass',
-                  acpLaunchOptionsRef.current,
-                );
-                clientRef.current.updateConfig({
-                  mode: 'coder-pty',
-                  endpoint: ptyUrl,
-                  headers: buildCoderPtyHeaders(cfg.serverUrl, cfg.sessionToken),
-                });
-                clientRef.current.connect();
-                return;
-              }
-            }
-            clientRef.current.connect();
+            rebuildAndConnectRef.current();
           }
         }, delayMs);
       }
@@ -1888,8 +2050,8 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const offLog = client.onLog((entry) => {
       setProtocolLogs((prev) => [entry, ...prev].slice(0, 60));
     });
-    const offNotif = client.onNotification(handleNotification);
-    const offReq = client.onServerRequest(handleServerRequest);
+    const offNotif = client.onNotification((n) => handleNotificationRef.current(n));
+    const offReq = client.onServerRequest((r) => handleServerRequestRef.current(r));
 
     return () => {
       if (autoReconnectTimerRef.current) clearTimeout(autoReconnectTimerRef.current);
@@ -1899,40 +2061,34 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       offReq();
       client.disconnect();
     };
-  }, [handleNotification, handleServerRequest]);
+  }, []);
 
-  // Auto-reconnect when App returns to foreground after being backgrounded
+  // Smart foreground resume: probe socket liveness (detect Android half-open TCP!) + sync latest state
+  const appStateRef = useRef(AppState.currentState);
   useEffect(() => {
     const sub = AppState.addEventListener('change', (nextState) => {
-      if (nextState === 'active' && hasEverConnectedRef.current && !clientRef.current.isConnected()) {
-        if (connectionModeRef.current === 'coder-pty' && lastCoderWsItemRef.current) {
-          const cfg = coderConfigRef.current;
-          const wsItem = lastCoderWsItemRef.current;
-          if (wsItem.agentId && cfg.serverUrl && cfg.sessionToken) {
-            const ptyUrl = buildCoderAcpPtyUrl(
-              cfg.serverUrl,
-              wsItem.agentId,
-              activeAgyBinRef.current || 'agy',
-              activeCoderCwdRef.current,
-              permissionModeRef.current === 'bypass',
-              acpLaunchOptionsRef.current,
-            );
-            clientRef.current.updateConfig({
-              mode: 'coder-pty',
-              endpoint: ptyUrl,
-              headers: buildCoderPtyHeaders(cfg.serverUrl, cfg.sessionToken),
-            });
-            clientRef.current.connect();
-            showToast('检测到切回前台，正在自动重连 ACP...', 'blue');
-            return;
-          }
+      const prev = appStateRef.current;
+      appStateRef.current = nextState;
+      const returnedToForeground = (prev === 'background' || prev === 'inactive') && nextState === 'active';
+      if (!returnedToForeground || !hasEverConnectedRef.current) return;
+
+      (async () => {
+        if (!clientRef.current.isConnected()) {
+          rebuildAndConnectRef.current('检测到切回前台，正在自动重连 ACP...');
+          return;
         }
-        clientRef.current.connect();
-        showToast('检测到切回前台，正在自动重连...', 'blue');
-      }
+        // Socket claims OPEN, verify it isn't a dead/frozen Android background socket
+        const alive = await clientRef.current.checkAlive(4500);
+        if (!alive) {
+          rebuildAndConnectRef.current('连接已休眠，正在重建 ACP 并同步最新状态...');
+        } else {
+          // Connection is genuinely alive -> still refresh latest transcript, projects, quota & tasks!
+          syncLatestRemoteStateRef.current();
+        }
+      })();
     });
     return () => sub.remove();
-  }, [showToast]);
+  }, []);
 
   // Restore last connection & auto-reconnect on App cold start
   const didAutoBootstrapRef = useRef(false);
@@ -2876,10 +3032,8 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const reconnect = useCallback(() => {
     triggerHaptic('light');
-    setConnectionError(null);
-    clientRef.current.connect();
-    showToast('正在重新连接 agy acp...', 'blue');
-  }, [showToast, triggerHaptic]);
+    rebuildAndConnect('正在重新连接 agy acp 并同步最新状态...');
+  }, [rebuildAndConnect, triggerHaptic]);
 
   const value: AcpContextValue = {
     activeTab,

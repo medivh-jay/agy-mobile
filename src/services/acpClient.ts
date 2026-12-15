@@ -180,6 +180,7 @@ export class AgyAcpClient {
       const connectStart = Date.now();
 
       ws.onopen = () => {
+        if (this.ws !== ws) return;
         const rtt = Math.max(1, Date.now() - connectStart);
         this.emitStatus('connected', rtt);
         if (!isCoderPty) {
@@ -188,6 +189,7 @@ export class AgyAcpClient {
       };
 
       ws.onmessage = (event) => {
+        if (this.ws !== ws) return;
         const raw = decodeWsData(event.data);
         if (!raw) return;
 
@@ -206,6 +208,7 @@ export class AgyAcpClient {
       };
 
       ws.onerror = (ev) => {
+        if (this.ws !== ws) return;
         const detail = (ev as unknown as { message?: string })?.message;
         this.emitStatus(
           'disconnected',
@@ -215,6 +218,7 @@ export class AgyAcpClient {
       };
 
       ws.onclose = (ev) => {
+        if (this.ws !== ws) return;
         this.stopPingLoop();
         const reason = ev.reason || (ev.code === 4001 ? '鉴权 Token 无效' : undefined);
         this.emitStatus('disconnected', 0, reason);
@@ -277,6 +281,7 @@ export class AgyAcpClient {
   public async sendRequest<T = unknown>(
     method: string,
     params: Record<string, unknown> = {},
+    timeoutMs?: number,
   ): Promise<T> {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
       throw new Error('未连接到 agy acp 服务端');
@@ -291,12 +296,43 @@ export class AgyAcpClient {
     this.emitLog('out', method, params);
 
     return new Promise<T>((resolve, reject) => {
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      if (timeoutMs && timeoutMs > 0) {
+        timer = setTimeout(() => {
+          if (this.pending.has(id)) {
+            this.pending.delete(id);
+            reject(new Error(`RPC 请求超时 (${method})`));
+          }
+        }, timeoutMs);
+      }
       this.pending.set(id, {
-        resolve: (v) => resolve(v as T),
-        reject,
+        resolve: (v) => {
+          if (timer) clearTimeout(timer);
+          resolve(v as T);
+        },
+        reject: (err) => {
+          if (timer) clearTimeout(timer);
+          reject(err);
+        },
       });
       this.writeWire(req);
     });
+  }
+
+  public async checkAlive(timeoutMs = 4500): Promise<boolean> {
+    if (!this.isConnected()) return false;
+    const start = Date.now();
+    try {
+      await this.sendRequest('session/list', {}, timeoutMs);
+      const rtt = Math.max(1, Date.now() - start);
+      this.emitStatus('connected', rtt);
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      // An auth-required JSON-RPC error still proves the TCP/PTY pipe is alive!
+      if (msg.toLowerCase().includes('auth')) return true;
+      return false;
+    }
   }
 
   public sendResponse(id: number | string, result?: unknown, error?: { code: number; message: string }) {
