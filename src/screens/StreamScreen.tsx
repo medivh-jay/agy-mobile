@@ -58,6 +58,20 @@ function formatModelLabel(raw?: string): string {
     .replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
+function getLiveThoughtPreview(raw?: string, streaming = false): string {
+  if (!raw) return '';
+  const lines = raw
+    .split(/\r?\n+/)
+    .map((l) => l.replace(/^[\s#>*\-•`]+/, '').replace(/\*\*/g, '').trim())
+    .filter(Boolean);
+  if (lines.length === 0) return '';
+  const latest = lines[lines.length - 1];
+  if (streaming && latest.length > 34) {
+    return `…${latest.slice(-34)}`;
+  }
+  return latest.length > 44 ? `${latest.slice(0, 44)}…` : latest;
+}
+
 const StreamingRainbowFrame: React.FC<{
   active: boolean;
   children: React.ReactNode;
@@ -169,11 +183,11 @@ const AssistantTurnCard: React.FC<{
           >
             <Brain size={13} color={colors.purple} />
             <Text style={styles.accordionTitle} numberOfLines={1}>
-              思考过程
+              {isStreamingCard && !ev.message ? '思考中' : '思考过程'}
             </Text>
             {!thoughtOpen && (
               <Text style={styles.accordionPreview} numberOfLines={1}>
-                {ev.thinking?.replace(/\s+/g, ' ').slice(0, 42)}...
+                {getLiveThoughtPreview(ev.thinking, isStreamingCard && !ev.message)}
               </Text>
             )}
             {thoughtOpen ? (
