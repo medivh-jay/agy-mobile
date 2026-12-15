@@ -1068,21 +1068,36 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const finalizeStreamingTurn = useCallback(() => {
     setStreamEvents((prev) => {
       let changed = false;
-      const next = prev.map((ev) => {
+      const next: StreamEvent[] = [];
+      for (const ev of prev) {
+        // Drop empty placeholder cards if cancelled/errored before first token arrived
+        if (
+          !ev.isUser &&
+          ev.isStreaming &&
+          !ev.message &&
+          !ev.thinking &&
+          (!ev.toolCalls || ev.toolCalls.length === 0)
+        ) {
+          changed = true;
+          continue;
+        }
         const hasStreamingFlag = Boolean(ev.isStreaming);
         const hasStreamingChip = ev.statusChip?.label === '流式输出中';
         const hasRunningTool = ev.toolCalls?.some((tc) => tc.status === 'running');
-        if (!hasStreamingFlag && !hasStreamingChip && !hasRunningTool) return ev;
+        if (!hasStreamingFlag && !hasStreamingChip && !hasRunningTool) {
+          next.push(ev);
+          continue;
+        }
         changed = true;
-        return {
+        next.push({
           ...ev,
           isStreaming: false,
           statusChip: hasStreamingChip ? undefined : ev.statusChip,
           toolCalls: hasRunningTool
             ? ev.toolCalls?.map((tc) => (tc.status === 'running' ? { ...tc, status: 'done' as const } : tc))
             : ev.toolCalls,
-        };
-      });
+        });
+      }
       return changed ? next : prev;
     });
   }, []);
@@ -2815,6 +2830,13 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       }
 
+      const pendingAgentId = `ev-acp-${Date.now() + 1}`;
+      activeStreamMsgIdRef.current = pendingAgentId;
+      const liveModel =
+        activeModelRef.current && activeModelRef.current !== '未加载模型'
+          ? activeModelRef.current
+          : activeModelIdRef.current || undefined;
+
       setStreamEvents((prev) => [
         ...prev,
         {
@@ -2827,6 +2849,17 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           message: text || (attachments.length > 0 ? `发送了 ${attachments.length} 个附件` : ''),
           attachments: attachments.length > 0 ? attachments : undefined,
           isUser: true,
+        },
+        {
+          id: pendingAgentId,
+          timestamp: nowTime(),
+          agentId: DEFAULT_AGENT_ID,
+          agentName: 'Antigravity',
+          role: 'Orchestrator',
+          thoughtSummary: '',
+          message: '',
+          model: liveModel,
+          isStreaming: true,
         },
       ]);
       setTrajectory((prev) => [

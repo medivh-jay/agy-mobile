@@ -1,5 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Image, Keyboard, Platform, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Image,
+  Keyboard,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import Animated, {
   Easing,
@@ -289,6 +299,14 @@ const AssistantTurnCard: React.FC<{
               })}
             </View>
           )}
+        </View>
+      )}
+
+      {/* Instant Waiting Indicator before First Token Arrives */}
+      {isStreamingCard && !ev.thinking && !ev.message && toolCalls.length === 0 && (
+        <View style={styles.waitingRow}>
+          <ActivityIndicator size="small" color={colors.cyanBright} />
+          <Text style={styles.waitingText}>正在响应，思考中…</Text>
         </View>
       )}
 
@@ -818,5 +836,17 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 10,
     gap: 8,
+  },
+  waitingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 4,
+    paddingHorizontal: 2,
+  },
+  waitingText: {
+    color: colors.textSecondary,
+    fontSize: 12,
+    fontWeight: '600',
   },
 });
