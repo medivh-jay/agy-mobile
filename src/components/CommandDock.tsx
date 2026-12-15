@@ -64,6 +64,7 @@ export const CommandDock: React.FC<CommandDockProps> = ({ showInput = false, sho
     draftAttachments,
     addAttachments,
     removeAttachment,
+    clearAttachments,
     isStreaming,
     cancelCurrentPrompt,
     customizations,
@@ -310,8 +311,10 @@ export const CommandDock: React.FC<CommandDockProps> = ({ showInput = false, sho
   const handleSubmit = () => {
     if (!draftInput.trim() && draftAttachments.length === 0) return;
     setAttachMenuOpen(false);
-    sendCommand(draftInput, draftAttachments);
+    const toSend = [...draftAttachments];
     setDraftInput('');
+    clearAttachments();
+    sendCommand(draftInput, toSend);
   };
 
   return (

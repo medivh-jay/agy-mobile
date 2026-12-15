@@ -2792,7 +2792,7 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       lastPromptRef.current = text;
       activeStreamMsgIdRef.current = null;
-      if (!overrideAttachments && attachments.length > 0) {
+      if (attachments.length > 0) {
         setDraftAttachments([]);
       }
 
