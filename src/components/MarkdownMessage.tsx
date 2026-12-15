@@ -1,5 +1,6 @@
 import React from 'react';
 import { Linking, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useAcp } from '../store/AcpContext';
 import { colors, monoFont, radii } from '../theme/tokens';
 
 interface MarkdownMessageProps {
@@ -214,8 +215,18 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
 }
 
 export const MarkdownMessage: React.FC<MarkdownMessageProps> = ({ content, isUser }) => {
+  const { chatFontScale } = useAcp();
+  const delta = chatFontScale === 'compact' ? -1.5 : chatFontScale === 'large' ? 2 : 0;
   const blocks = parseBlocks(content || '');
-  const textStyle = isUser ? styles.userBodyText : styles.bodyText;
+  const baseTextStyle = isUser ? styles.userBodyText : styles.bodyText;
+  const textStyle =
+    delta === 0
+      ? baseTextStyle
+      : [baseTextStyle, { fontSize: 13.5 + delta, lineHeight: 20.5 + delta * 1.4 }];
+  const codeTextStyle =
+    delta === 0
+      ? styles.codeBody
+      : [styles.codeBody, { fontSize: 11.5 + delta * 0.8, lineHeight: 17 + delta * 1.1 }];
 
   return (
     <View style={styles.container}>
@@ -231,7 +242,7 @@ export const MarkdownMessage: React.FC<MarkdownMessageProps> = ({ content, isUse
                   <Text style={styles.codeLang}>{block.lang}</Text>
                 </View>
                 <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-                  <Text style={styles.codeBody} selectable>
+                  <Text style={codeTextStyle} selectable>
                     {block.code}
                   </Text>
                 </ScrollView>

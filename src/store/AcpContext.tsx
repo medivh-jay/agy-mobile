@@ -69,6 +69,7 @@ import {
   ArtifactItem,
   AuxiliaryView,
   BackgroundTaskItem,
+  ChatFontScale,
   CoderPluginConfig,
   CoderWorkspaceItem,
   ConnectionMode,
@@ -111,6 +112,7 @@ const PERMISSION_MODE_STORAGE_KEY = 'agy_permission_mode_v1';
 const SHOW_THINKING_STORAGE_KEY = 'agy_show_thinking_v1';
 const LAUNCH_OPTS_STORAGE_KEY = 'agy_launch_opts_v1';
 const MODEL_PREF_STORAGE_KEY = 'agy_model_pref_v1';
+const CHAT_FONT_SCALE_STORAGE_KEY = 'agy_chat_font_scale_v1';
 
 interface StoredModelPreference {
   familyId: string;
@@ -221,6 +223,9 @@ interface AcpContextValue {
   hapticsEnabled: boolean;
   showThinking: boolean;
   setShowThinking: (v: boolean) => void;
+  chatFontScale: ChatFontScale;
+  setChatFontScale: (scale: ChatFontScale) => void;
+  clearLocalPreferences: () => Promise<void>;
   quotaGroups: QuotaGroup[];
   isLoadingQuota: boolean;
   refreshQuota: () => Promise<void>;
@@ -423,6 +428,7 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [hapticsEnabled, setHapticsEnabled] = useState(true);
   const [showThinking, setShowThinkingState] = useState(true);
+  const [chatFontScale, setChatFontScaleState] = useState<ChatFontScale>('normal');
   const [quotaGroups, setQuotaGroups] = useState<QuotaGroup[]>([]);
   const [isLoadingQuota, setIsLoadingQuota] = useState(false);
   const [protocolLogs, setProtocolLogs] = useState<ProtocolLogEntry[]>([]);
@@ -635,6 +641,41 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setShowThinkingState(v);
     saveStoredJson(SHOW_THINKING_STORAGE_KEY, v);
   }, []);
+
+  const setChatFontScale = useCallback((scale: ChatFontScale) => {
+    setChatFontScaleState(scale);
+    saveStoredJson(CHAT_FONT_SCALE_STORAGE_KEY, scale);
+  }, []);
+
+  const clearLocalPreferences = useCallback(async () => {
+    const keys = [
+      PERMISSION_MODE_STORAGE_KEY,
+      SHOW_THINKING_STORAGE_KEY,
+      LAUNCH_OPTS_STORAGE_KEY,
+      MODEL_PREF_STORAGE_KEY,
+      CHAT_FONT_SCALE_STORAGE_KEY,
+    ];
+    for (const k of keys) {
+      try {
+        if (Platform.OS === 'web') {
+          if (typeof localStorage !== 'undefined') localStorage.removeItem(k);
+        } else {
+          await SecureStore.deleteItemAsync(k);
+        }
+      } catch {
+        // ignore
+      }
+    }
+    setShowThinkingState(true);
+    setChatFontScaleState('normal');
+    setPermissionModeState('strict');
+    permissionModeRef.current = 'strict';
+    setAcpLaunchOptionsState({ sandbox: false, extraDirs: [], agent: '' });
+    acpLaunchOptionsRef.current = { sandbox: false, extraDirs: [], agent: '' };
+    setProtocolLogs([]);
+    triggerHaptic('medium');
+    showToast('已重置本地偏好与日志缓存（连接凭证已保留）', 'emerald');
+  }, [showToast, triggerHaptic]);
 
   const addAttachments = useCallback((items: PromptAttachment[]) => {
     if (items.length === 0) return;
@@ -2213,15 +2254,26 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (didAutoBootstrapRef.current) return;
     didAutoBootstrapRef.current = true;
     (async () => {
-      const [storedCoder, lastConn, storedPermMode, storedShowThinking, storedLaunchOpts, storedModelPref] =
-        await Promise.all([
-          loadStoredCoderConfig(),
-          loadStoredJson<StoredLastConnection>(LAST_CONN_STORAGE_KEY),
-          loadStoredJson<PermissionMode>(PERMISSION_MODE_STORAGE_KEY),
-          loadStoredJson<boolean>(SHOW_THINKING_STORAGE_KEY),
-          loadStoredJson<AcpLaunchOptions>(LAUNCH_OPTS_STORAGE_KEY),
-          loadStoredJson<StoredModelPreference>(MODEL_PREF_STORAGE_KEY),
-        ]);
+      const [
+        storedCoder,
+        lastConn,
+        storedPermMode,
+        storedShowThinking,
+        storedLaunchOpts,
+        storedModelPref,
+        storedFontScale,
+      ] = await Promise.all([
+        loadStoredCoderConfig(),
+        loadStoredJson<StoredLastConnection>(LAST_CONN_STORAGE_KEY),
+        loadStoredJson<PermissionMode>(PERMISSION_MODE_STORAGE_KEY),
+        loadStoredJson<boolean>(SHOW_THINKING_STORAGE_KEY),
+        loadStoredJson<AcpLaunchOptions>(LAUNCH_OPTS_STORAGE_KEY),
+        loadStoredJson<StoredModelPreference>(MODEL_PREF_STORAGE_KEY),
+        loadStoredJson<ChatFontScale>(CHAT_FONT_SCALE_STORAGE_KEY),
+      ]);
+      if (storedFontScale && ['compact', 'normal', 'large'].includes(storedFontScale)) {
+        setChatFontScaleState(storedFontScale);
+      }
       if (storedPermMode && ['strict', 'accept-edits', 'auto', 'bypass'].includes(storedPermMode)) {
         permissionModeRef.current = storedPermMode;
         setPermissionModeState(storedPermMode);
@@ -3250,6 +3302,9 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     hapticsEnabled,
     showThinking,
     setShowThinking,
+    chatFontScale,
+    setChatFontScale,
+    clearLocalPreferences,
     quotaGroups,
     isLoadingQuota,
     refreshQuota,

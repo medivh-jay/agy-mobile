@@ -63,38 +63,58 @@ const StreamingRainbowFrame: React.FC<{
   children: React.ReactNode;
 }> = ({ active, children }) => {
   const rotation = useSharedValue(0);
+  const glowOpacity = useSharedValue(active ? 1 : 0);
+  const [mountGlow, setMountGlow] = useState(active);
 
   useEffect(() => {
     if (active) {
+      setMountGlow(true);
+      glowOpacity.value = withTiming(1, {
+        duration: 280,
+        easing: Easing.out(Easing.cubic),
+      });
       rotation.value = 0;
       rotation.value = withRepeat(
-        withTiming(360, { duration: 2400, easing: Easing.linear }),
+        withTiming(360, { duration: 2600, easing: Easing.linear }),
         -1,
         false,
       );
-    } else {
-      rotation.value = 0;
+      return;
     }
-  }, [active, rotation]);
+
+    // Gently fade the rainbow glow out over 780ms while keeping geometry identical (zero jump!)
+    glowOpacity.value = withTiming(0, {
+      duration: 780,
+      easing: Easing.out(Easing.cubic),
+    });
+    const t = setTimeout(() => {
+      setMountGlow(false);
+    }, 820);
+    return () => clearTimeout(t);
+  }, [active, glowOpacity, rotation]);
+
+  const glowWrapStyle = useAnimatedStyle(() => ({
+    opacity: glowOpacity.value,
+  }));
 
   const spinStyle = useAnimatedStyle(() => ({
     transform: [{ rotate: `${rotation.value}deg` }],
   }));
 
-  if (!active) {
-    return <View style={styles.assistantTurn}>{children}</View>;
-  }
-
   return (
     <View style={styles.rainbowOuter}>
-      <Animated.View style={[styles.rainbowSpinner, spinStyle]} pointerEvents="none">
-        <LinearGradient
-          colors={['#22D3EE', '#3B82F6', '#A855F7', '#EC4899', '#F59E0B', '#10B981', '#22D3EE']}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 1 }}
-          style={styles.rainbowGradient}
-        />
-      </Animated.View>
+      {mountGlow && (
+        <Animated.View style={[styles.rainbowGlowLayer, glowWrapStyle]} pointerEvents="none">
+          <Animated.View style={[styles.rainbowSpinner, spinStyle]}>
+            <LinearGradient
+              colors={['#22D3EE', '#3B82F6', '#A855F7', '#EC4899', '#F59E0B', '#10B981', '#22D3EE']}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 1 }}
+              style={styles.rainbowGradient}
+            />
+          </Animated.View>
+        </Animated.View>
+      )}
       <View style={styles.rainbowInner}>{children}</View>
     </View>
   );
@@ -742,8 +762,16 @@ const styles = StyleSheet.create({
   rainbowOuter: {
     position: 'relative',
     borderRadius: radii.lg,
-    padding: 2,
+    padding: 1.8,
     overflow: 'hidden',
+    backgroundColor: 'rgba(148, 163, 184, 0.12)',
+  },
+  rainbowGlowLayer: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
   },
   rainbowSpinner: {
     position: 'absolute',
@@ -757,8 +785,8 @@ const styles = StyleSheet.create({
     height: '100%',
   },
   rainbowInner: {
-    backgroundColor: '#0F1726',
-    borderRadius: radii.lg - 2,
+    backgroundColor: colors.bg,
+    borderRadius: radii.lg - 1.8,
     paddingHorizontal: 10,
     paddingVertical: 10,
     gap: 8,

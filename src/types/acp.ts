@@ -15,6 +15,7 @@ export type McpPolicy = 'ON' | 'Force-Ask' | 'OFF';
 export type GlobalSecurityMode = 'Strict Security' | 'Dev Mode' | 'Automated';
 
 export type PermissionMode = 'strict' | 'accept-edits' | 'auto' | 'bypass';
+export type ChatFontScale = 'compact' | 'normal' | 'large';
 
 export interface BackgroundTaskItem {
   id: string;

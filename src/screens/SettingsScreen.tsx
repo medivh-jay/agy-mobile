@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { ScrollView, StyleSheet, Switch, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import {
+  Activity,
   Brain,
   ChevronLeft,
   ChevronRight,
@@ -8,16 +9,19 @@ import {
   Cpu,
   Plus,
   RefreshCw,
+  RotateCcw,
   Server,
   Shield,
+  ShieldCheck,
   Smartphone,
   Terminal,
+  Type,
   Wrench,
   X,
 } from 'lucide-react-native';
 import { useAcp } from '../store/AcpContext';
 import { colors, monoFont, radii, spacing } from '../theme/tokens';
-import { ConnectionMode } from '../types/acp';
+import { ChatFontScale, ConnectionMode, PermissionMode } from '../types/acp';
 
 const MODES: { key: ConnectionMode; label: string }[] = [
   { key: 'websocket', label: 'WebSocket' },
@@ -31,6 +35,7 @@ export const SettingsScreen: React.FC = () => {
   const {
     connectionMode,
     connectionStatus,
+    latencyMs,
     endpoint,
     activeModel,
     thinkingEffort,
@@ -40,6 +45,12 @@ export const SettingsScreen: React.FC = () => {
     setHapticsEnabled,
     showThinking,
     setShowThinking,
+    chatFontScale,
+    setChatFontScale,
+    clearLocalPreferences,
+    permissionMode,
+    setPermissionMode,
+    activeWorkspace,
     acpLaunchOptions,
     updateAcpLaunchOptions,
     runAgyMaintenance,
@@ -372,114 +383,268 @@ export const SettingsScreen: React.FC = () => {
     );
   }
 
-  // Root Settings Menu (Clean top-level list)
+  // Root Settings Menu (Status Summary Card + Grouped Sections + Version Footer)
   const connSummary =
     connectionStatus === 'connected'
       ? connectionMode === 'coder-pty'
-        ? `已连接 · Coder PTY（自动断线重连已开启）`
+        ? '已连接 · Coder PTY'
         : `已连接 · ${connectionMode.toUpperCase()}`
-      : '未连接 · 点击配置 Coder 或桥接地址';
+      : '未连接 · 点击配置';
+
+  const permLabels: Record<PermissionMode, string> = {
+    strict: '严格审批',
+    'accept-edits': '自动编辑',
+    auto: 'Auto 自动',
+    bypass: 'Bypass 跳过',
+  };
+
+  const cyclePermission = () => {
+    const order: PermissionMode[] = ['strict', 'accept-edits', 'auto', 'bypass'];
+    setPermissionMode(order[(order.indexOf(permissionMode) + 1) % order.length]);
+  };
+
+  const fontOptions: { key: ChatFontScale; label: string }[] = [
+    { key: 'compact', label: '紧凑' },
+    { key: 'normal', label: '标准' },
+    { key: 'large', label: '偏大' },
+  ];
 
   return (
     <ScrollView style={styles.root} contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-      {/* Entry 1: Connection Settings (2nd-level page) */}
-      <TouchableOpacity style={styles.menuRow} activeOpacity={0.82} onPress={() => setSubPage('connection')}>
-        <View style={[styles.menuIcon, { backgroundColor: colors.blueDim }]}>
-          <Server size={17} color={colors.cyanBright} />
-        </View>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.cardTitle}>连接配置</Text>
-          <Text style={styles.subText} numberOfLines={1}>
-            {connSummary}
-          </Text>
-        </View>
-        <View
-          style={[
-            styles.statusDot,
-            { backgroundColor: connectionStatus === 'connected' ? colors.emerald : colors.textMuted },
-          ]}
-        />
-        <ChevronRight size={18} color={colors.textMuted} />
-      </TouchableOpacity>
+      {/* Top Environment & Connection Overview Card */}
+      <View style={styles.heroCard}>
+        <View style={styles.heroTop}>
+          <View style={styles.heroTitleRow}>
+            <View
+              style={[
+                styles.heroDot,
+                { backgroundColor: connectionStatus === 'connected' ? colors.emerald : colors.textMuted },
+              ]}
+            />
+            <Text style={styles.heroTitle} numberOfLines={1}>
+              {activeWorkspace?.name || 'Antigravity ACP'}
+            </Text>
+            {connectionStatus === 'connected' && latencyMs > 0 && (
+              <View style={styles.latencyPill}>
+                <Activity size={10} color={colors.emeraldGlow} />
+                <Text style={styles.latencyText}>{latencyMs}ms</Text>
+              </View>
+            )}
+          </View>
 
-      {/* Entry 2: Model & Thinking Effort */}
-      <TouchableOpacity style={styles.menuRow} activeOpacity={0.82} onPress={openModelSheet}>
-        <View style={[styles.menuIcon, { backgroundColor: colors.emeraldDim }]}>
-          <Cpu size={17} color={colors.emeraldGlow} />
+          <TouchableOpacity style={styles.heroReconnectBtn} activeOpacity={0.8} onPress={reconnect}>
+            <RefreshCw size={12} color={colors.cyanBright} />
+            <Text style={styles.heroReconnectText}>重连同步</Text>
+          </TouchableOpacity>
         </View>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.cardTitle}>模型与思考级别</Text>
-          <Text style={styles.subText} numberOfLines={1}>
-            {activeModel} · {thinkingEffort.toUpperCase()}
-            {modelFamilies.length > 0 ? `（共 ${modelFamilies.length} 组）` : ''}
-          </Text>
-        </View>
-        <ChevronRight size={18} color={colors.textMuted} />
-      </TouchableOpacity>
 
-      {/* Entry 3: Show Thinking Process */}
-      <View style={styles.menuRow}>
-        <View style={[styles.menuIcon, { backgroundColor: colors.purpleDim }]}>
-          <Brain size={17} color={colors.purple} />
+        <View style={styles.heroMetaRow}>
+          <Text style={styles.heroMetaText} numberOfLines={1}>
+            {serverInfo
+              ? `${serverInfo.name} v${serverInfo.version} · ACP v${serverInfo.protocolVersion}`
+              : connSummary}
+          </Text>
+          <View
+            style={[
+              styles.heroPermBadge,
+              permissionMode === 'bypass' && { backgroundColor: colors.amberDim },
+              permissionMode === 'auto' && { backgroundColor: colors.emeraldDim },
+            ]}
+          >
+            <Text
+              style={[
+                styles.heroPermText,
+                permissionMode === 'bypass' && { color: colors.amber },
+                permissionMode === 'auto' && { color: colors.emeraldGlow },
+              ]}
+            >
+              {permLabels[permissionMode]}
+            </Text>
+          </View>
         </View>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.cardTitle}>展示思考过程</Text>
-          <Text style={styles.subText}>在对话任务流中显示可折叠的 Thinking 思维链</Text>
-        </View>
-        <Switch
-          value={showThinking}
-          onValueChange={setShowThinking}
-          trackColor={{ false: '#263145', true: colors.emerald }}
-          thumbColor="#F8FAFC"
-        />
       </View>
 
-      {/* Entry 4: Haptics */}
-      <View style={styles.menuRow}>
-        <View style={[styles.menuIcon, { backgroundColor: colors.amberDim }]}>
-          <Smartphone size={17} color={colors.amber} />
-        </View>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.cardTitle}>触觉震动反馈</Text>
-          <Text style={styles.subText}>在滑动审批与长按语音输入时震动提示</Text>
-        </View>
-        <Switch
-          value={hapticsEnabled}
-          onValueChange={setHapticsEnabled}
-          trackColor={{ false: '#263145', true: colors.emerald }}
-          thumbColor="#F8FAFC"
-        />
+      {/* SECTION 1: 连接与推理 */}
+      <Text style={styles.sectionLabel}>连接与推理</Text>
+      <View style={styles.groupCard}>
+        <TouchableOpacity style={styles.groupRow} activeOpacity={0.78} onPress={() => setSubPage('connection')}>
+          <View style={[styles.rowIcon, { backgroundColor: colors.blueDim }]}>
+            <Server size={15} color={colors.cyanBright} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.rowTitle}>连接配置</Text>
+            <Text style={styles.rowSub} numberOfLines={1}>
+              {connSummary}（切后台自动探活重连）
+            </Text>
+          </View>
+          <View
+            style={[
+              styles.statusDot,
+              { backgroundColor: connectionStatus === 'connected' ? colors.emerald : colors.textMuted },
+            ]}
+          />
+          <ChevronRight size={16} color={colors.textMuted} />
+        </TouchableOpacity>
+
+        <View style={styles.divider} />
+
+        <TouchableOpacity style={styles.groupRow} activeOpacity={0.78} onPress={openModelSheet}>
+          <View style={[styles.rowIcon, { backgroundColor: colors.emeraldDim }]}>
+            <Cpu size={15} color={colors.emeraldGlow} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.rowTitle}>模型与思考级别</Text>
+            <Text style={styles.rowSub} numberOfLines={1}>
+              {activeModel} · {thinkingEffort.toUpperCase()}
+              {modelFamilies.length > 0 ? `（共 ${modelFamilies.length} 组）` : ''}
+            </Text>
+          </View>
+          <ChevronRight size={16} color={colors.textMuted} />
+        </TouchableOpacity>
+
+        <View style={styles.divider} />
+
+        <TouchableOpacity style={styles.groupRow} activeOpacity={0.78} onPress={cyclePermission}>
+          <View style={[styles.rowIcon, { backgroundColor: colors.amberDim }]}>
+            <ShieldCheck size={15} color={permissionMode === 'bypass' ? colors.amber : colors.emeraldGlow} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.rowTitle}>权限与执行模式</Text>
+            <Text style={styles.rowSub}>点击快速切换（严格 / 自动编辑 / Auto / Bypass）</Text>
+          </View>
+          <Text
+            style={[
+              styles.rowRightVal,
+              permissionMode === 'bypass' && { color: colors.amber },
+              permissionMode === 'auto' && { color: colors.emeraldGlow },
+            ]}
+          >
+            {permLabels[permissionMode]}
+          </Text>
+        </TouchableOpacity>
       </View>
 
-      {/* Entry 5: ACP Launch Flags & CLI Ops (2nd-level page) */}
-      <TouchableOpacity style={styles.menuRow} activeOpacity={0.82} onPress={() => setSubPage('ops')}>
-        <View style={[styles.menuIcon, { backgroundColor: colors.blueDim }]}>
-          <Wrench size={17} color={colors.cyanBright} />
+      {/* SECTION 2: 对话与交互 */}
+      <Text style={styles.sectionLabel}>对话与交互</Text>
+      <View style={styles.groupCard}>
+        <View style={styles.groupRow}>
+          <View style={[styles.rowIcon, { backgroundColor: colors.purpleDim }]}>
+            <Brain size={15} color={colors.purple} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.rowTitle}>展示思考过程</Text>
+            <Text style={styles.rowSub}>在任务流中显示可折叠的 Thinking 思维链</Text>
+          </View>
+          <Switch
+            value={showThinking}
+            onValueChange={setShowThinking}
+            trackColor={{ false: '#263145', true: colors.emerald }}
+            thumbColor="#F8FAFC"
+          />
         </View>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.cardTitle}>启动参数与远端运维</Text>
-          <Text style={styles.subText} numberOfLines={1}>
-            {acpLaunchOptions.sandbox ? 'Sandbox 已开启 · ' : ''}
-            {acpLaunchOptions.extraDirs.length > 0
-              ? `附加 ${acpLaunchOptions.extraDirs.length} 目录 · `
-              : ''}
-            agy update / Remote Control
-          </Text>
-        </View>
-        <ChevronRight size={18} color={colors.textMuted} />
-      </TouchableOpacity>
 
-      {/* Entry 6: Protocol Inspector (2nd-level page) */}
-      <TouchableOpacity style={styles.menuRow} activeOpacity={0.82} onPress={() => setSubPage('logs')}>
-        <View style={[styles.menuIcon, { backgroundColor: colors.purpleDim }]}>
-          <Terminal size={17} color={colors.purple} />
+        <View style={styles.divider} />
+
+        <View style={styles.groupRow}>
+          <View style={[styles.rowIcon, { backgroundColor: colors.amberDim }]}>
+            <Smartphone size={15} color={colors.amber} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.rowTitle}>触觉震动反馈</Text>
+            <Text style={styles.rowSub}>审批操作与长按语音录音时震动提示</Text>
+          </View>
+          <Switch
+            value={hapticsEnabled}
+            onValueChange={setHapticsEnabled}
+            trackColor={{ false: '#263145', true: colors.emerald }}
+            thumbColor="#F8FAFC"
+          />
         </View>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.cardTitle}>JSON-RPC 协议帧日志</Text>
-          <Text style={styles.subText}>已记录 {protocolLogs.length} 条实时通信帧</Text>
+
+        <View style={styles.divider} />
+
+        <View style={styles.groupRow}>
+          <View style={[styles.rowIcon, { backgroundColor: colors.blueDim }]}>
+            <Type size={15} color={colors.cyanBright} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.rowTitle}>对话字号</Text>
+            <Text style={styles.rowSub}>实时调整 Markdown 与代码块字号</Text>
+          </View>
+          <View style={styles.fontSeg}>
+            {fontOptions.map((opt) => {
+              const active = chatFontScale === opt.key;
+              return (
+                <TouchableOpacity
+                  key={opt.key}
+                  style={[styles.fontPill, active && styles.fontPillActive]}
+                  onPress={() => setChatFontScale(opt.key)}
+                >
+                  <Text style={[styles.fontPillText, active && styles.fontPillTextActive]}>
+                    {opt.label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
         </View>
-        <ChevronRight size={18} color={colors.textMuted} />
-      </TouchableOpacity>
+      </View>
+
+      {/* SECTION 3: 高级与诊断 */}
+      <Text style={styles.sectionLabel}>高级与诊断</Text>
+      <View style={styles.groupCard}>
+        <TouchableOpacity style={styles.groupRow} activeOpacity={0.78} onPress={() => setSubPage('ops')}>
+          <View style={[styles.rowIcon, { backgroundColor: colors.blueDim }]}>
+            <Wrench size={15} color={colors.cyanBright} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.rowTitle}>启动参数与远端运维</Text>
+            <Text style={styles.rowSub} numberOfLines={1}>
+              {acpLaunchOptions.sandbox ? 'Sandbox 已开启 · ' : ''}
+              {acpLaunchOptions.extraDirs.length > 0
+                ? `附加 ${acpLaunchOptions.extraDirs.length} 目录 · `
+                : ''}
+              agy update / Remote Control
+            </Text>
+          </View>
+          <ChevronRight size={16} color={colors.textMuted} />
+        </TouchableOpacity>
+
+        <View style={styles.divider} />
+
+        <TouchableOpacity style={styles.groupRow} activeOpacity={0.78} onPress={() => setSubPage('logs')}>
+          <View style={[styles.rowIcon, { backgroundColor: colors.purpleDim }]}>
+            <Terminal size={15} color={colors.purple} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.rowTitle}>JSON-RPC 协议帧日志</Text>
+            <Text style={styles.rowSub}>已记录 {protocolLogs.length} 条实时通信帧</Text>
+          </View>
+          <ChevronRight size={16} color={colors.textMuted} />
+        </TouchableOpacity>
+
+        <View style={styles.divider} />
+
+        <TouchableOpacity style={styles.groupRow} activeOpacity={0.78} onPress={clearLocalPreferences}>
+          <View style={[styles.rowIcon, { backgroundColor: 'rgba(248, 113, 113, 0.14)' }]}>
+            <RotateCcw size={15} color={colors.coral} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.rowTitle}>重置本地偏好缓存</Text>
+            <Text style={styles.rowSub}>重置字号、思考开关与日志缓存（保留连接凭证）</Text>
+          </View>
+        </TouchableOpacity>
+      </View>
+
+      {/* Subtle Footer */}
+      <View style={styles.footerInfo}>
+        <Text style={styles.footerBrand}>Antigravity ACP Mobile · v1.0.0</Text>
+        <Text style={styles.footerMeta}>
+          {activeWorkspace?.agyVersion
+            ? `远端 CLI ${activeWorkspace.agyVersion} · Agent Client Protocol v1`
+            : 'Agent Client Protocol v1 · Thumb-First Workbench'}
+        </Text>
+      </View>
     </ScrollView>
   );
 };
@@ -533,6 +698,180 @@ const styles = StyleSheet.create({
     width: 8,
     height: 8,
     borderRadius: 4,
+  },
+  heroCard: {
+    backgroundColor: '#132033',
+    borderRadius: radii.lg,
+    borderWidth: 1,
+    borderColor: colors.borderCyan,
+    padding: 13,
+    gap: 9,
+  },
+  heroTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  heroTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    flex: 1,
+  },
+  heroDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+  },
+  heroTitle: {
+    color: colors.textPrimary,
+    fontSize: 15,
+    fontWeight: '800',
+    flexShrink: 1,
+  },
+  latencyPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: colors.emeraldDim,
+    borderRadius: radii.pill,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+  },
+  latencyText: {
+    color: colors.emeraldGlow,
+    fontFamily: monoFont,
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  heroReconnectBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: colors.bgElevated,
+    borderWidth: 1,
+    borderColor: colors.borderBlue,
+    borderRadius: radii.pill,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+  heroReconnectText: {
+    color: colors.cyanBright,
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  heroMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  heroMetaText: {
+    color: colors.textSecondary,
+    fontFamily: monoFont,
+    fontSize: 11,
+    flex: 1,
+  },
+  heroPermBadge: {
+    backgroundColor: colors.bgElevated,
+    borderRadius: radii.pill,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+  },
+  heroPermText: {
+    color: colors.textSecondary,
+    fontSize: 10.5,
+    fontWeight: '700',
+  },
+  sectionLabel: {
+    color: colors.textMuted,
+    fontSize: 11.5,
+    fontWeight: '700',
+    marginTop: 4,
+    marginBottom: -4,
+    paddingHorizontal: 4,
+  },
+  groupCard: {
+    backgroundColor: colors.card,
+    borderRadius: radii.lg,
+    borderWidth: 1,
+    borderColor: colors.border,
+    overflow: 'hidden',
+  },
+  groupRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 13,
+    paddingVertical: 12,
+  },
+  divider: {
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: colors.border,
+    marginLeft: 53,
+  },
+  rowIcon: {
+    width: 30,
+    height: 30,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  rowTitle: {
+    color: colors.textPrimary,
+    fontSize: 13.5,
+    fontWeight: '700',
+  },
+  rowSub: {
+    color: colors.textSecondary,
+    fontSize: 11,
+    marginTop: 1.5,
+  },
+  rowRightVal: {
+    color: colors.cyanBright,
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  fontSeg: {
+    flexDirection: 'row',
+    backgroundColor: colors.bgElevated,
+    borderRadius: radii.sm,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: 2,
+    gap: 2,
+  },
+  fontPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 5,
+  },
+  fontPillActive: {
+    backgroundColor: colors.blueDim,
+  },
+  fontPillText: {
+    color: colors.textMuted,
+    fontSize: 10.5,
+    fontWeight: '700',
+  },
+  fontPillTextActive: {
+    color: colors.cyanBright,
+  },
+  footerInfo: {
+    alignItems: 'center',
+    paddingVertical: 14,
+    gap: 3,
+  },
+  footerBrand: {
+    color: colors.textMuted,
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  footerMeta: {
+    color: 'rgba(148, 163, 184, 0.55)',
+    fontFamily: monoFont,
+    fontSize: 10,
   },
   card: {
     backgroundColor: colors.card,
