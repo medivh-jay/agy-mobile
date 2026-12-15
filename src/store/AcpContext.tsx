@@ -1030,14 +1030,48 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       showToast('当前无活跃会话可分支', 'amber');
       return;
     }
+    const cwd = activeCoderCwdRef.current || '.';
     try {
       const forked = await clientRef.current.sendRequest<{ sessionId: string }>('session/fork', {
         sessionId: activeSessionRef.current,
+        cwd,
       });
       activeSessionRef.current = forked.sessionId;
       setActiveSessionId(forked.sessionId);
+      const curWsId = activeWorkspaceIdRef.current;
+      const newConv: AgyConversationItem = {
+        id: forked.sessionId,
+        projectId: curWsId || 'current',
+        title: `分支 · ${forked.sessionId.slice(0, 8)}`,
+        preview: '从当前会话分叉',
+        stepCount: 0,
+        isActive: true,
+        lastModified: new Date().toISOString().slice(0, 16).replace('T', ' '),
+        cwd,
+      };
+      setWorkspaces((prev) =>
+        prev.map((w) => {
+          if (w.id !== curWsId && w.cwd !== cwd) return w;
+          const existing = w.conversations ?? [];
+          if (existing.some((c) => c.id === forked.sessionId)) return w;
+          return {
+            ...w,
+            conversations: [newConv, ...existing],
+            conversationCount: (w.conversationCount ?? existing.length) + 1,
+            latestConversationId: forked.sessionId,
+          };
+        }),
+      );
+      if (activeModelIdRef.current) {
+        clientRef.current
+          .sendRequest('session/set_model', {
+            sessionId: forked.sessionId,
+            modelId: activeModelIdRef.current,
+          })
+          .catch(() => undefined);
+      }
       triggerHaptic('success');
-      showToast(`已创建分支会话：${forked.sessionId.slice(0, 8)}`, 'emerald');
+      showToast(`已在当前项目创建分支会话：${forked.sessionId.slice(0, 8)}`, 'emerald');
     } catch (err) {
       showToast(`Fork 失败：${err instanceof Error ? err.message : String(err)}`, 'danger');
     }
@@ -2780,6 +2814,7 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           try {
             const forked = await clientRef.current.sendRequest<{ sessionId: string }>('session/fork', {
               sessionId: activeSessionRef.current,
+              cwd: activeCoderCwdRef.current || '.',
             });
             activeSessionRef.current = forked.sessionId;
             setActiveSessionId(forked.sessionId);
