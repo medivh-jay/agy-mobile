@@ -1,5 +1,5 @@
 import React from 'react';
-import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
   interpolate,
@@ -100,15 +100,21 @@ export const SwipeApprovalCard: React.FC<SwipeApprovalCardProps> = ({
           {/* Tool Authorization Subheader */}
           <View style={styles.authRow}>
             <Terminal size={14} color={colors.cyanBright} />
-            <Text style={styles.authLabel}>ACP 授权请求：{request.toolName}</Text>
+            <Text style={[styles.authLabel, { flex: 1 }]} numberOfLines={1}>
+              ACP 授权请求：{request.toolName.replace(/\s+/g, ' ')}
+            </Text>
           </View>
-          <Text style={styles.rationale} numberOfLines={2}>
-            {request.agentName} · {request.rationale}
+          <Text style={styles.rationale} numberOfLines={1}>
+            {request.agentName} · {request.rationale.replace(/\s+/g, ' ')}
           </Text>
 
-          {/* Command Box */}
+          {/* Bounded Scrollable Command Box */}
           <View style={styles.commandBox}>
-            <Text style={styles.commandText}>{request.command}</Text>
+            <ScrollView style={styles.commandScroll} nestedScrollEnabled showsVerticalScrollIndicator>
+              <Text style={styles.commandText} selectable>
+                {request.command}
+              </Text>
+            </ScrollView>
           </View>
 
           {/* Inspect & Branch / Fork */}
@@ -230,13 +236,17 @@ const styles = StyleSheet.create({
     borderRadius: radii.md,
     borderWidth: 1,
     borderColor: colors.border,
-    paddingHorizontal: 12,
-    paddingVertical: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 10,
+  },
+  commandScroll: {
+    maxHeight: 130,
   },
   commandText: {
     color: colors.textPrimary,
     fontFamily: monoFont,
-    fontSize: 13,
+    fontSize: 12,
+    lineHeight: 17,
     fontWeight: '600',
   },
   auxRow: {
