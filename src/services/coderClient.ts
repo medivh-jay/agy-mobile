@@ -10,6 +10,7 @@ import {
   DiffFile,
   DiffLine,
   FilePreviewResult,
+  GitCommitItem,
   McpTool,
   ModelFamilyOption,
   QuotaGroup,
@@ -409,14 +410,22 @@ export async function scanWorkspaceForAgy(
 }
 
 export function parseUnifiedDiffText(rawDiff: string): DiffFile[] {
-  if (!rawDiff.trim()) return [];
+  if (!rawDiff || !rawDiff.includes('diff --git ')) return [];
   const files: DiffFile[] = [];
-  const chunks = rawDiff.split(/^diff --git /m).filter(Boolean);
+  // Drop any preamble/PTY noise before the first real `diff --git ` header
+  const firstIdx = rawDiff.search(/^diff --git /m);
+  if (firstIdx < 0) return [];
+  const chunks = rawDiff
+    .slice(firstIdx)
+    .split(/^diff --git /m)
+    .filter((c) => c.trim().length > 0);
 
   for (let fIdx = 0; fIdx < chunks.length; fIdx++) {
     const lines = chunks[fIdx].split('\n');
-    const headerMatch = lines[0]?.match(/a\/(.+?)\s+b\/(.+)/);
-    const filePath = headerMatch ? headerMatch[2] : `file-${fIdx}`;
+    const headerMatch = lines[0]?.match(/^a\/(.+?)\s+b\/(.+)/);
+    if (!headerMatch) continue;
+    const filePath = headerMatch[2].trim();
+    if (!filePath) continue;
 
     let additions = 0;
     let deletions = 0;
@@ -1602,6 +1611,58 @@ export async function discardRemoteGitFile(
     `git -C '${safeCwd}' checkout -- '${safePath}' 2>&1 || git -C '${safeCwd}' clean -fd -- '${safePath}' 2>&1`,
     10000,
   );
+}
+
+export async function fetchRemoteGitLog(
+  baseUrl: string,
+  token: string,
+  agentId: string,
+  cwd: string,
+  limit = 15,
+): Promise<GitCommitItem[]> {
+  const safeCwd = cwd.replace(/'/g, "'\\''");
+  const raw = await runCoderPtyCommand(
+    baseUrl,
+    token,
+    agentId,
+    `git -C '${safeCwd}' log -n ${limit} --pretty=format:'__LOG__|%H|%h|%an|%ad|%s' --date=short 2>/dev/null`,
+    12000,
+  );
+  const items: GitCommitItem[] = [];
+  for (const ln of raw.split('\n')) {
+    const trimmed = ln.trim();
+    if (!trimmed.startsWith('__LOG__|')) continue;
+    const parts = trimmed.split('|');
+    if (parts.length < 6) continue;
+    items.push({
+      hash: parts[1],
+      shortHash: parts[2],
+      author: parts[3],
+      date: parts[4],
+      subject: parts.slice(5).join('|'),
+    });
+  }
+  return items;
+}
+
+export async function fetchRemoteCommitDiff(
+  baseUrl: string,
+  token: string,
+  agentId: string,
+  cwd: string,
+  commitHash: string,
+): Promise<DiffFile[]> {
+  const safeCwd = cwd.replace(/'/g, "'\\''");
+  const safeHash = commitHash.replace(/[^a-fA-F0-9]/g, '');
+  if (!safeHash) return [];
+  const raw = await runCoderPtyCommand(
+    baseUrl,
+    token,
+    agentId,
+    `git -C '${safeCwd}' show --format= --unified=3 '${safeHash}' 2>/dev/null | head -c 160000`,
+    15000,
+  );
+  return parseUnifiedDiffText(raw);
 }
 
 export async function fetchConversationArtifacts(

@@ -250,6 +250,15 @@ export interface StreamEvent {
   };
   secondaryChip?: string;
   isUser?: boolean;
+  isStreaming?: boolean;
+}
+
+export interface GitCommitItem {
+  hash: string;
+  shortHash: string;
+  subject: string;
+  author: string;
+  date: string;
 }
 
 export interface DiffLine {

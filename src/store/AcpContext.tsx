@@ -20,7 +20,9 @@ import {
   fetchCoderGitDiff,
   fetchCoderWorkspaceFiles,
   fetchConversationArtifacts,
+  fetchRemoteCommitDiff,
   fetchRemoteCustomizations,
+  fetchRemoteGitLog,
   fetchRemoteMcpServers,
   fetchRemotePlugins,
   fetchRemoteSchedules,
@@ -73,6 +75,7 @@ import {
   ConnectionStatus,
   DiffFile,
   FilePreviewResult,
+  GitCommitItem,
   GlobalSecurityMode,
   JsonRpcNotification,
   JsonRpcRequest,
@@ -280,6 +283,10 @@ interface AcpContextValue {
   compactConversation: (convId: string) => Promise<void>;
   gitBranches: string[];
   currentGitBranch: string;
+  gitCommits: GitCommitItem[];
+  isLoadingCommits: boolean;
+  refreshGitCommits: () => Promise<void>;
+  loadCommitDiff: (commitHash: string) => Promise<DiffFile[]>;
   refreshGitBranches: () => Promise<void>;
   checkoutGitBranch: (branch: string) => Promise<void>;
   discardGitFile: (relPath: string) => Promise<void>;
@@ -446,6 +453,8 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   activeWorkspaceIdRef.current = activeWorkspaceId;
   const [gitBranches, setGitBranches] = useState<string[]>([]);
   const [currentGitBranch, setCurrentGitBranch] = useState('');
+  const [gitCommits, setGitCommits] = useState<GitCommitItem[]>([]);
+  const [isLoadingCommits, setIsLoadingCommits] = useState(false);
   const [acpLaunchOptions, setAcpLaunchOptionsState] = useState<AcpLaunchOptions>({
     sandbox: false,
     extraDirs: [],
@@ -992,12 +1001,14 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setStreamEvents((prev) => {
       let changed = false;
       const next = prev.map((ev) => {
+        const hasStreamingFlag = Boolean(ev.isStreaming);
         const hasStreamingChip = ev.statusChip?.label === '流式输出中';
         const hasRunningTool = ev.toolCalls?.some((tc) => tc.status === 'running');
-        if (!hasStreamingChip && !hasRunningTool) return ev;
+        if (!hasStreamingFlag && !hasStreamingChip && !hasRunningTool) return ev;
         changed = true;
         return {
           ...ev,
+          isStreaming: false,
           statusChip: hasStreamingChip ? undefined : ev.statusChip,
           toolCalls: hasRunningTool
             ? ev.toolCalls?.map((tc) => (tc.status === 'running' ? { ...tc, status: 'done' as const } : tc))
@@ -1148,6 +1159,30 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, []);
 
+  const refreshGitCommits = useCallback(async () => {
+    if (connectionModeRef.current !== 'coder-pty' || !activeCoderAgentRef.current) return;
+    const cfg = coderConfigRef.current;
+    const cwd = activeCoderCwdRef.current;
+    if (!cfg.serverUrl || !cfg.sessionToken || !cwd) return;
+    setIsLoadingCommits(true);
+    try {
+      const commits = await fetchRemoteGitLog(cfg.serverUrl, cfg.sessionToken, activeCoderAgentRef.current, cwd, 15);
+      setGitCommits(commits);
+    } catch {
+      // ignore
+    } finally {
+      setIsLoadingCommits(false);
+    }
+  }, []);
+
+  const loadCommitDiff = useCallback(async (commitHash: string): Promise<DiffFile[]> => {
+    if (connectionModeRef.current !== 'coder-pty' || !activeCoderAgentRef.current) return [];
+    const cfg = coderConfigRef.current;
+    const cwd = activeCoderCwdRef.current;
+    if (!cfg.serverUrl || !cfg.sessionToken || !cwd) return [];
+    return fetchRemoteCommitDiff(cfg.serverUrl, cfg.sessionToken, activeCoderAgentRef.current, cwd, commitHash);
+  }, []);
+
   const refreshBackgroundTasks = useCallback(async (overrideConvId?: string) => {
     if (connectionModeRef.current !== 'coder-pty' || !activeCoderAgentRef.current) return;
     const cfg = coderConfigRef.current;
@@ -1250,12 +1285,14 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const cwd = activeCoderCwdRef.current;
       if (!cfg.serverUrl || !cfg.sessionToken) return;
       try {
-        const [diffs, fileNodes] = await Promise.all([
+        const [diffs, fileNodes, commits] = await Promise.all([
           fetchCoderGitDiff(cfg.serverUrl, cfg.sessionToken, agentId, cwd),
           fetchCoderWorkspaceFiles(cfg.serverUrl, cfg.sessionToken, agentId, cwd),
+          cwd ? fetchRemoteGitLog(cfg.serverUrl, cfg.sessionToken, agentId, cwd, 15) : Promise.resolve([]),
         ]);
         setDiffFiles(diffs);
         setFiles(fileNodes);
+        setGitCommits(commits);
       } catch {
         // Ignore transient PTY errors
       }
@@ -1924,7 +1961,7 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               thinking: kind === 'agent_thought_chunk' ? delta : undefined,
               message: kind === 'agent_message_chunk' ? delta : '',
               model: liveModel,
-              statusChip: { label: '流式输出中', tone: 'blue' },
+              isStreaming: true,
             },
           ];
         });
@@ -1989,6 +2026,7 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               message: '',
               model: liveModel,
               toolCalls: [item],
+              isStreaming: true,
             },
           ];
         });
@@ -2733,6 +2771,7 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }));
         await refreshWorkspaceData();
         refreshArtifacts();
+        refreshQuota();
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         showToast(`执行失败：${msg}`, 'danger');
@@ -3271,6 +3310,10 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     compactConversation,
     gitBranches,
     currentGitBranch,
+    gitCommits,
+    isLoadingCommits,
+    refreshGitCommits,
+    loadCommitDiff,
     refreshGitBranches,
     checkoutGitBranch,
     discardGitFile,

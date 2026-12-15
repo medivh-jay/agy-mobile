@@ -1,5 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Image, Keyboard, Platform, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { LinearGradient } from 'expo-linear-gradient';
+import Animated, {
+  Easing,
+  useAnimatedStyle,
+  useSharedValue,
+  withRepeat,
+  withTiming,
+} from 'react-native-reanimated';
 import {
   Brain,
   CheckCircle2,
@@ -50,6 +58,48 @@ function formatModelLabel(raw?: string): string {
     .replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
+const StreamingRainbowFrame: React.FC<{
+  active: boolean;
+  children: React.ReactNode;
+}> = ({ active, children }) => {
+  const rotation = useSharedValue(0);
+
+  useEffect(() => {
+    if (active) {
+      rotation.value = 0;
+      rotation.value = withRepeat(
+        withTiming(360, { duration: 2400, easing: Easing.linear }),
+        -1,
+        false,
+      );
+    } else {
+      rotation.value = 0;
+    }
+  }, [active, rotation]);
+
+  const spinStyle = useAnimatedStyle(() => ({
+    transform: [{ rotate: `${rotation.value}deg` }],
+  }));
+
+  if (!active) {
+    return <View style={styles.assistantTurn}>{children}</View>;
+  }
+
+  return (
+    <View style={styles.rainbowOuter}>
+      <Animated.View style={[styles.rainbowSpinner, spinStyle]} pointerEvents="none">
+        <LinearGradient
+          colors={['#22D3EE', '#3B82F6', '#A855F7', '#EC4899', '#F59E0B', '#10B981', '#22D3EE']}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 1 }}
+          style={styles.rainbowGradient}
+        />
+      </Animated.View>
+      <View style={styles.rainbowInner}>{children}</View>
+    </View>
+  );
+};
+
 const AssistantTurnCard: React.FC<{
   ev: StreamEvent;
   showThinking: boolean;
@@ -66,9 +116,11 @@ const AssistantTurnCard: React.FC<{
   const toolCalls = ev.toolCalls ?? [];
   const hasRunningTool = toolCalls.some((t) => t.status === 'running');
   const errorCount = toolCalls.filter((t) => t.status === 'error').length;
+  const isStreamingCard = Boolean(ev.isStreaming || ev.statusChip?.label === '流式输出中');
+  const displayChip = ev.statusChip?.label === '流式输出中' ? undefined : ev.statusChip;
 
   return (
-    <View style={styles.assistantTurn}>
+    <StreamingRainbowFrame active={isStreamingCard}>
       {/* Antigravity Turn Header */}
       <TouchableOpacity
         style={styles.assistantHeader}
@@ -195,12 +247,12 @@ const AssistantTurnCard: React.FC<{
         </View>
       )}
 
-      {/* Subtle Footer Metadata */}
-      {(ev.tokens || ev.statusChip) && (
+      {/* Subtle Footer Metadata (never renders '流式输出中' pill) */}
+      {(ev.tokens || displayChip) && (
         <View style={styles.footerRow}>
-          {ev.statusChip && (
+          {displayChip && (
             <View style={styles.footerBadge}>
-              <Text style={styles.footerBadgeText}>{ev.statusChip.label}</Text>
+              <Text style={styles.footerBadgeText}>{displayChip.label}</Text>
             </View>
           )}
           {ev.tokens ? (
@@ -208,7 +260,7 @@ const AssistantTurnCard: React.FC<{
           ) : null}
         </View>
       )}
-    </View>
+    </StreamingRainbowFrame>
   );
 };
 
@@ -686,5 +738,29 @@ const styles = StyleSheet.create({
     color: colors.textPrimary,
     fontSize: 11,
     fontWeight: '600',
+  },
+  rainbowOuter: {
+    position: 'relative',
+    borderRadius: radii.lg,
+    padding: 2,
+    overflow: 'hidden',
+  },
+  rainbowSpinner: {
+    position: 'absolute',
+    width: 900,
+    height: 900,
+    top: -320,
+    left: -260,
+  },
+  rainbowGradient: {
+    width: '100%',
+    height: '100%',
+  },
+  rainbowInner: {
+    backgroundColor: '#0F1726',
+    borderRadius: radii.lg - 2,
+    paddingHorizontal: 10,
+    paddingVertical: 10,
+    gap: 8,
   },
 });

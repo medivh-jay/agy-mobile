@@ -44,7 +44,9 @@ import {
   ArtifactItem,
   AuxiliaryView,
   BackgroundTaskItem,
+  DiffFile,
   FilePreviewResult,
+  GitCommitItem,
   WorkspaceFileNode,
 } from '../types/acp';
 
@@ -70,6 +72,10 @@ export const WorkspacePanelScreen: React.FC = () => {
     commitWorkspaceDiff,
     gitBranches,
     currentGitBranch,
+    gitCommits,
+    isLoadingCommits,
+    refreshGitCommits,
+    loadCommitDiff,
     refreshGitBranches,
     checkoutGitBranch,
     discardGitFile,
@@ -96,6 +102,25 @@ export const WorkspacePanelScreen: React.FC = () => {
   const [showCommitBox, setShowCommitBox] = useState(false);
   const [commitMsg, setCommitMsg] = useState('');
   const [showBranches, setShowBranches] = useState(false);
+  const [reviewSubMode, setReviewSubMode] = useState<'auto' | 'working' | 'history'>('auto');
+  const [selectedCommit, setSelectedCommit] = useState<GitCommitItem | null>(null);
+  const [commitDiffFiles, setCommitDiffFiles] = useState<DiffFile[]>([]);
+  const [loadingCommitDiff, setLoadingCommitDiff] = useState(false);
+
+  const effectiveReviewMode: 'working' | 'history' =
+    reviewSubMode === 'auto' ? (diffFiles.length > 0 ? 'working' : 'history') : reviewSubMode;
+
+  const handleSelectCommit = async (commit: GitCommitItem) => {
+    setSelectedCommit(commit);
+    setCommitDiffFiles([]);
+    setLoadingCommitDiff(true);
+    try {
+      const filesForCommit = await loadCommitDiff(commit.hash);
+      setCommitDiffFiles(filesForCommit);
+    } finally {
+      setLoadingCommitDiff(false);
+    }
+  };
 
   const [cmdInput, setCmdInput] = useState('');
   const [newFileName, setNewFileName] = useState('');
@@ -144,6 +169,9 @@ export const WorkspacePanelScreen: React.FC = () => {
     setOpenedFilePath(null);
     setFilePreview(null);
     setIsEditingFile(false);
+    setSelectedCommit(null);
+    setCommitDiffFiles([]);
+    setReviewSubMode('auto');
   }, [activeWorkspace?.id]);
 
   useEffect(() => {
@@ -299,7 +327,7 @@ export const WorkspacePanelScreen: React.FC = () => {
         </ScrollView>
       </View>
 
-      {/* TAB 1: REVIEW (Git Branches, Custom Commit, Discard + Smart Diff + Force-Ask) */}
+      {/* TAB 1: REVIEW (Working Diff + Commit History + On-Demand Force-Ask Approval) */}
       {activeSubTab === 'review' && (
         <View style={styles.body}>
           <View style={styles.branchBanner}>
@@ -315,7 +343,7 @@ export const WorkspacePanelScreen: React.FC = () => {
               <GitBranch size={12} color={colors.cyanBright} />
               <Text style={styles.branchBannerText} numberOfLines={1}>
                 {activeWorkspace
-                  ? `${activeWorkspace.name} · ${currentGitBranch || activeWorkspace.branch} (${diffFiles.length})`
+                  ? `${activeWorkspace.name} · ${currentGitBranch || activeWorkspace.branch}`
                   : '未连接工作区'}
               </Text>
             </TouchableOpacity>
@@ -330,11 +358,58 @@ export const WorkspacePanelScreen: React.FC = () => {
                   <Text style={styles.miniActionText}>提交</Text>
                 </TouchableOpacity>
               )}
-              <TouchableOpacity style={styles.miniActionBtn} onPress={refreshWorkspaceData}>
+              <TouchableOpacity
+                style={styles.miniActionBtn}
+                onPress={() => {
+                  refreshWorkspaceData();
+                  refreshGitCommits();
+                }}
+              >
                 <RefreshCw size={12} color={colors.cyanBright} />
               </TouchableOpacity>
             </View>
           </View>
+
+          {/* Sub-mode Toggle: Uncommitted Changes vs Recent Commit History */}
+          {!selectedCommit && (
+            <View style={styles.reviewModeRow}>
+              <TouchableOpacity
+                style={[
+                  styles.reviewModePill,
+                  effectiveReviewMode === 'working' && styles.reviewModePillActive,
+                ]}
+                onPress={() => setReviewSubMode('working')}
+              >
+                <Text
+                  style={[
+                    styles.reviewModeText,
+                    effectiveReviewMode === 'working' && styles.reviewModeTextActive,
+                  ]}
+                >
+                  未提交变更 ({diffFiles.length})
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[
+                  styles.reviewModePill,
+                  effectiveReviewMode === 'history' && styles.reviewModePillActive,
+                ]}
+                onPress={() => {
+                  setReviewSubMode('history');
+                  if (gitCommits.length === 0) refreshGitCommits();
+                }}
+              >
+                <Text
+                  style={[
+                    styles.reviewModeText,
+                    effectiveReviewMode === 'history' && styles.reviewModeTextActive,
+                  ]}
+                >
+                  提交历史 ({gitCommits.length})
+                </Text>
+              </TouchableOpacity>
+            </View>
+          )}
 
           {/* Inline Branch Switcher */}
           {showBranches && (
@@ -389,63 +464,125 @@ export const WorkspacePanelScreen: React.FC = () => {
             </View>
           )}
 
-          {diffFiles.length > 0 ? (
+          {/* Commit Diff Inspector */}
+          {selectedCommit ? (
             <>
-              <SmartDiffView
-                files={diffFiles}
-                expanded={diffExpanded}
-                onToggleExpand={() => setDiffExpanded((v) => !v)}
-              />
-              {!diffExpanded && (
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  style={{ flexGrow: 0 }}
-                  contentContainerStyle={styles.discardRow}
-                >
-                  {diffFiles.map((df) => (
-                    <TouchableOpacity
-                      key={df.id}
-                      style={styles.discardPill}
-                      onPress={() => discardGitFile(df.path)}
-                    >
-                      <RotateCcw size={10} color={colors.coral} />
-                      <Text style={styles.discardText} numberOfLines={1}>
-                        撤销 {df.path.split('/').pop()}
-                      </Text>
-                    </TouchableOpacity>
-                  ))}
-                </ScrollView>
-              )}
-            </>
-          ) : (
-            <View style={styles.emptyBox}>
-              <Text style={styles.emptyTitle}>当前工作区无未提交 Diff</Text>
-              <Text style={styles.emptySub}>修改代码后点击右上角刷新真实 Git Diff。</Text>
-            </View>
-          )}
+              <TouchableOpacity
+                style={styles.fileBackBar}
+                activeOpacity={0.75}
+                onPress={() => {
+                  setSelectedCommit(null);
+                  setCommitDiffFiles([]);
+                }}
+              >
+                <ChevronLeft size={16} color={colors.cyanBright} />
+                <Text style={styles.commitHashTag}>{selectedCommit.shortHash}</Text>
+                <Text style={styles.fileBackPath} numberOfLines={1}>
+                  {selectedCommit.subject}
+                </Text>
+              </TouchableOpacity>
 
-          {!diffExpanded && (
-            <View style={styles.approvalArea}>
-              {currentApproval ? (
-                <SwipeApprovalCard
-                  request={currentApproval}
-                  queueIndex={0}
-                  queueTotal={pendingApprovals.length}
-                  onApprove={() => resolveApproval(currentApproval.id, 'approved')}
-                  onDeny={() => resolveApproval(currentApproval.id, 'denied')}
-                  onFork={() => resolveApproval(currentApproval.id, 'forked')}
-                  onInspect={() => setInspectApproval(currentApproval)}
+              {loadingCommitDiff ? (
+                <View style={styles.centerLoading}>
+                  <ActivityIndicator size="small" color={colors.cyanBright} />
+                  <Text style={styles.emptySub}>正在加载提交 Diff...</Text>
+                </View>
+              ) : commitDiffFiles.length > 0 ? (
+                <SmartDiffView
+                  files={commitDiffFiles}
+                  expanded
+                  onToggleExpand={() => undefined}
                 />
               ) : (
-                <View style={styles.emptyApprovalCard}>
-                  <CheckCircle2 size={24} color={colors.emeraldGlow} />
-                  <Text style={styles.emptyTitle}>暂无待审批的高危操作</Text>
-                  <Text style={styles.emptySub}>
-                    当 agy acp 触发 Force-Ask 权限请求时，审批卡片将自动弹出至此。
-                  </Text>
+                <View style={styles.emptyBox}>
+                  <Text style={styles.emptyTitle}>该提交无文本代码差异</Text>
                 </View>
               )}
+            </>
+          ) : effectiveReviewMode === 'working' ? (
+            diffFiles.length > 0 ? (
+              <>
+                <SmartDiffView
+                  files={diffFiles}
+                  expanded={!currentApproval || diffExpanded}
+                  onToggleExpand={() => setDiffExpanded((v) => !v)}
+                />
+                {(!diffExpanded || !currentApproval) && (
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    style={{ flexGrow: 0 }}
+                    contentContainerStyle={styles.discardRow}
+                  >
+                    {diffFiles.map((df) => (
+                      <TouchableOpacity
+                        key={df.id}
+                        style={styles.discardPill}
+                        onPress={() => discardGitFile(df.path)}
+                      >
+                        <RotateCcw size={10} color={colors.coral} />
+                        <Text style={styles.discardText} numberOfLines={1}>
+                          撤销 {df.path.split('/').pop()}
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                  </ScrollView>
+                )}
+              </>
+            ) : (
+              <View style={styles.emptyBox}>
+                <Text style={styles.emptyTitle}>当前工作区干净，无未提交改动</Text>
+                <Text style={styles.emptySub}>可切换至「提交历史」查看最近 Commit 的代码 Diff。</Text>
+              </View>
+            )
+          ) : (
+            <ScrollView style={styles.fileList} contentContainerStyle={styles.taskListContent}>
+              {isLoadingCommits ? (
+                <View style={styles.centerLoading}>
+                  <ActivityIndicator size="small" color={colors.cyanBright} />
+                  <Text style={styles.emptySub}>正在加载 Git 提交记录...</Text>
+                </View>
+              ) : gitCommits.length === 0 ? (
+                <View style={styles.emptyBox}>
+                  <Text style={styles.emptyTitle}>暂无 Git 提交记录</Text>
+                  <Text style={styles.emptySub}>请确认当前项目目录已初始化 Git 仓库。</Text>
+                </View>
+              ) : (
+                gitCommits.map((c) => (
+                  <TouchableOpacity
+                    key={c.hash}
+                    style={styles.commitCard}
+                    activeOpacity={0.8}
+                    onPress={() => handleSelectCommit(c)}
+                  >
+                    <View style={styles.taskTopRow}>
+                      <Text style={styles.commitHashTag}>{c.shortHash}</Text>
+                      <Text style={styles.commitSubject} numberOfLines={1}>
+                        {c.subject}
+                      </Text>
+                      <ChevronRight size={14} color={colors.textMuted} />
+                    </View>
+                    <Text style={styles.taskMetaText}>
+                      {c.author} · {c.date}
+                    </Text>
+                  </TouchableOpacity>
+                ))
+              )}
+            </ScrollView>
+          )}
+
+          {/* On-Demand Force-Ask Approval Card (hidden when no pending approvals!) */}
+          {currentApproval && !diffExpanded && !selectedCommit && (
+            <View style={styles.approvalArea}>
+              <SwipeApprovalCard
+                request={currentApproval}
+                queueIndex={0}
+                queueTotal={pendingApprovals.length}
+                onApprove={() => resolveApproval(currentApproval.id, 'approved')}
+                onDeny={() => resolveApproval(currentApproval.id, 'denied')}
+                onFork={() => resolveApproval(currentApproval.id, 'forked')}
+                onInspect={() => setInspectApproval(currentApproval)}
+              />
             </View>
           )}
         </View>
@@ -1568,5 +1705,54 @@ const styles = StyleSheet.create({
     color: colors.cyanBright,
     fontSize: 12,
     fontWeight: '700',
+  },
+  reviewModeRow: {
+    flexDirection: 'row',
+    gap: 6,
+  },
+  reviewModePill: {
+    flex: 1,
+    alignItems: 'center',
+    paddingVertical: 7,
+    borderRadius: radii.md,
+    backgroundColor: colors.card,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  reviewModePillActive: {
+    backgroundColor: colors.blueDim,
+    borderColor: colors.borderBlue,
+  },
+  reviewModeText: {
+    color: colors.textSecondary,
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  reviewModeTextActive: {
+    color: colors.cyanBright,
+  },
+  commitCard: {
+    backgroundColor: colors.card,
+    borderRadius: radii.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: 11,
+    gap: 5,
+  },
+  commitHashTag: {
+    color: colors.emeraldGlow,
+    fontFamily: monoFont,
+    fontSize: 11,
+    fontWeight: '700',
+    backgroundColor: colors.emeraldDim,
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: 5,
+  },
+  commitSubject: {
+    color: colors.textPrimary,
+    fontSize: 12.5,
+    fontWeight: '600',
+    flex: 1,
   },
 });
