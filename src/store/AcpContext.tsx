@@ -26,6 +26,7 @@ import {
   fetchRemoteMcpServers,
   fetchRemotePlugins,
   fetchRemoteSchedules,
+  fetchSessionTokenUsage,
   fetchSwarmWorkers,
   groupRawModelsToFamilies,
   inspectRemoteProjectDir,
@@ -49,6 +50,7 @@ import {
   scanAntigravityProjects,
   scanWorkspaceForAgy,
   startCoderWorkspace,
+  syncRemoteToolPermissionSetting,
   toggleRemoteMcpServer,
   toggleRemotePlugin,
   uninstallRemotePlugin,
@@ -88,6 +90,7 @@ import {
   ProtocolLogEntry,
   QuotaGroup,
   ScheduleItem,
+  SessionTokenUsage,
   StreamEvent,
   SwarmConfig,
   SwarmTemplate,
@@ -229,6 +232,8 @@ interface AcpContextValue {
   quotaGroups: QuotaGroup[];
   isLoadingQuota: boolean;
   refreshQuota: () => Promise<void>;
+  sessionUsage: SessionTokenUsage | null;
+  refreshSessionUsage: (convId?: string) => Promise<void>;
   setActiveModel: (model: string) => void;
   applyModelAndEffort: (familyId: string, effort: ThinkingEffort) => Promise<void>;
   setHapticsEnabled: (v: boolean) => void;
@@ -431,6 +436,7 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [chatFontScale, setChatFontScaleState] = useState<ChatFontScale>('normal');
   const [quotaGroups, setQuotaGroups] = useState<QuotaGroup[]>([]);
   const [isLoadingQuota, setIsLoadingQuota] = useState(false);
+  const [sessionUsage, setSessionUsage] = useState<SessionTokenUsage | null>(null);
   const [protocolLogs, setProtocolLogs] = useState<ProtocolLogEntry[]>([]);
 
   // Real Domain State
@@ -712,6 +718,27 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       // ignore transient errors
     } finally {
       setIsLoadingQuota(false);
+    }
+  }, []);
+
+  const refreshSessionUsage = useCallback(async (overrideConvId?: string) => {
+    if (connectionModeRef.current !== 'coder-pty' || !activeCoderAgentRef.current) return;
+    const cfg = coderConfigRef.current;
+    const cid = overrideConvId ?? activeSessionRef.current;
+    if (!cfg.serverUrl || !cfg.sessionToken || !cid) {
+      setSessionUsage(null);
+      return;
+    }
+    try {
+      const usage = await fetchSessionTokenUsage(
+        cfg.serverUrl,
+        cfg.sessionToken,
+        activeCoderAgentRef.current,
+        cid,
+      );
+      if (usage) setSessionUsage(usage);
+    } catch {
+      // ignore
     }
   }, []);
 
@@ -1268,45 +1295,55 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         bypass: '跳过权限 (Bypass Permissions)',
       };
 
+      const acpModeId = mode === 'accept-edits' ? 'accept-edits' : 'default';
+
       if (clientRef.current.isConnected() && activeSessionRef.current) {
         clientRef.current
           .sendRequest('session/set_mode', {
             sessionId: activeSessionRef.current,
-            modeId: mode === 'bypass' ? 'auto' : mode,
+            modeId: acpModeId,
           })
           .catch(() => undefined);
       }
 
-      // Switching to or from `bypass` requires relaunching `agy acp --stdio` with/without `--dangerously-skip-permissions`
-      if (
-        (prevMode === 'bypass') !== (mode === 'bypass') &&
-        connectionModeRef.current === 'coder-pty' &&
-        lastCoderWsItemRef.current?.agentId
-      ) {
+      // Sync remote settings.json toolPermission & restart agy acp when switching strictness/bypass
+      const needsStrictSync = mode === 'strict' || mode === 'accept-edits';
+      const needsRestart =
+        (prevMode === 'bypass') !== (mode === 'bypass') ||
+        (needsStrictSync && (prevMode === 'auto' || prevMode === 'bypass' || prevMode === mode));
+
+      if (connectionModeRef.current === 'coder-pty' && lastCoderWsItemRef.current?.agentId) {
         const cfg = coderConfigRef.current;
         const wsItem = lastCoderWsItemRef.current;
         if (cfg.serverUrl && cfg.sessionToken && wsItem.agentId) {
-          const ptyUrl = buildCoderAcpPtyUrl(
-            cfg.serverUrl,
-            wsItem.agentId,
-            activeAgyBinRef.current || 'agy',
-            activeCoderCwdRef.current,
-            mode === 'bypass',
-            acpLaunchOptionsRef.current,
-          );
-          setEndpoint(ptyUrl);
-          clientRef.current.updateConfig({
-            mode: 'coder-pty',
-            endpoint: ptyUrl,
-            headers: buildCoderPtyHeaders(cfg.serverUrl, cfg.sessionToken),
-          });
-          clientRef.current.connect();
-          appendTerminal(
-            'sys',
-            `[权限模式] 已切换为 ${labels[mode]}，正在重启 ACP (${mode === 'bypass' ? '--dangerously-skip-permissions' : '标准模式'})...`,
-          );
-          showToast(`已切换为 ${labels[mode]}，正在重连 ACP`, mode === 'bypass' ? 'amber' : 'emerald');
-          return;
+          if (needsStrictSync) {
+            await syncRemoteToolPermissionSetting(cfg.serverUrl, cfg.sessionToken, wsItem.agentId, '').catch(
+              () => undefined,
+            );
+          }
+          if (needsRestart) {
+            const ptyUrl = buildCoderAcpPtyUrl(
+              cfg.serverUrl,
+              wsItem.agentId,
+              activeAgyBinRef.current || 'agy',
+              activeCoderCwdRef.current,
+              mode === 'bypass',
+              acpLaunchOptionsRef.current,
+            );
+            setEndpoint(ptyUrl);
+            clientRef.current.updateConfig({
+              mode: 'coder-pty',
+              endpoint: ptyUrl,
+              headers: buildCoderPtyHeaders(cfg.serverUrl, cfg.sessionToken),
+            });
+            clientRef.current.connect();
+            appendTerminal(
+              'sys',
+              `[权限模式] 已切换为 ${labels[mode]}，正在重启 ACP 以使权限策略生效...`,
+            );
+            showToast(`已切换为 ${labels[mode]}，正在重连生效`, mode === 'bypass' ? 'amber' : 'emerald');
+            return;
+          }
         }
       }
 
@@ -1766,11 +1803,12 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         .catch(() => undefined);
     }
 
-    // 3. Refresh quota, running background tasks & artifacts
+    // 3. Refresh quota, session token usage, running background tasks & artifacts
     refreshQuota();
+    if (currentSession) refreshSessionUsage(currentSession);
     refreshBackgroundTasks(currentSession ?? undefined);
     refreshArtifacts(currentSession ?? undefined);
-  }, [refreshArtifacts, refreshBackgroundTasks, refreshQuota, refreshWorkspaceData]);
+  }, [refreshArtifacts, refreshBackgroundTasks, refreshQuota, refreshSessionUsage, refreshWorkspaceData]);
 
   const rebuildAndConnect = useCallback(
     (toastText?: string) => {
@@ -1920,7 +1958,7 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             client
               .sendRequest('session/set_mode', {
                 sessionId: targetSessionId,
-                modeId: permissionModeRef.current === 'bypass' ? 'auto' : permissionModeRef.current,
+                modeId: permissionModeRef.current === 'accept-edits' ? 'accept-edits' : 'default',
               })
               .catch(() => undefined);
           }
@@ -2154,7 +2192,6 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setApprovals((prev) => [approval, ...prev]);
         triggerHaptic('medium');
         showToast(`收到权限审批请求：${toolName}`, 'amber');
-        setAuxiliaryView('review');
         return;
       }
 
@@ -2481,8 +2518,9 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       refreshWorkspaceData();
       refreshBackgroundTasks(conv.id);
       refreshArtifacts(conv.id);
+      refreshSessionUsage(conv.id);
     },
-    [refreshArtifacts, refreshBackgroundTasks, refreshWorkspaceData, showToast, triggerHaptic],
+    [refreshArtifacts, refreshBackgroundTasks, refreshSessionUsage, refreshWorkspaceData, showToast, triggerHaptic],
   );
 
   const createNewProject = useCallback(
@@ -2539,6 +2577,7 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     activeStreamMsgIdRef.current = null;
     setActiveSessionId(null);
     setStreamEvents([]);
+    setSessionUsage(null);
     setActiveTab('stream');
     showToast(`已新建空白会话（${activeWorkspace?.name ?? '当前项目'}）`, 'blue');
   }, [activeWorkspace?.name, showToast, triggerHaptic]);
@@ -2824,6 +2863,7 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         await refreshWorkspaceData();
         refreshArtifacts();
         refreshQuota();
+        refreshSessionUsage(sessionId);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         showToast(`执行失败：${msg}`, 'danger');
@@ -3308,6 +3348,8 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     quotaGroups,
     isLoadingQuota,
     refreshQuota,
+    sessionUsage,
+    refreshSessionUsage,
     setActiveModel,
     applyModelAndEffort,
     setHapticsEnabled,

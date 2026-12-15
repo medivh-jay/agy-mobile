@@ -15,6 +15,7 @@ import {
   ModelFamilyOption,
   QuotaGroup,
   ScheduleItem,
+  SessionTokenUsage,
   StreamEvent,
   SwarmWorkerItem,
   ThinkingEffort,
@@ -1219,6 +1220,10 @@ export async function fetchAntigravityTranscript(
     'turns = []',
     'cur_turn = None',
     'pending_tcs = []',
+    'sum_in = 0',
+    'sum_out = 0',
+    'sum_cache = 0',
+    'planner_turns = 0',
     'with open(p, "r", encoding="utf-8", errors="ignore") as f:',
     '  for line in f:',
     '    line = line.strip()',
@@ -1239,7 +1244,14 @@ export async function fetchAntigravityTranscript(
     '      content = str(obj.get("content") or "").strip()',
     '      tcs = obj.get("tool_calls") or []',
     '      model = str(obj.get("model") or "")',
-    '      toks = int(obj.get("input_tokens") or 0) + int(obj.get("output_tokens") or 0)',
+    '      in_t = int(obj.get("input_tokens") or 0)',
+    '      out_t = int(obj.get("output_tokens") or 0)',
+    '      cache_t = int(obj.get("cache_read_tokens") or 0)',
+    '      sum_in += in_t',
+    '      sum_out += out_t',
+    '      sum_cache += cache_t',
+    '      planner_turns += 1',
+    '      toks = in_t + out_t',
     '      if cur_turn is None or cur_turn.get("message"):',
     '        cur_turn = {"isUser": False, "ts": ts, "thinking": "", "message": "", "toolCalls": [], "model": model, "tokens": toks}',
     '        turns.append(cur_turn)',
@@ -1262,6 +1274,7 @@ export async function fetchAntigravityTranscript(
     '        if ec is not None and int(ec) != 0: item["status"] = "error"',
     '        item["output"] = out[:360]',
     'clean_turns = [x for x in turns if x.get("message") or x.get("toolCalls") or x.get("thinking")]',
+    'print("__AGY_USAGE__" + json.dumps({"inputTokens": sum_in, "outputTokens": sum_out, "cacheReadTokens": sum_cache, "turns": planner_turns}))',
     'print("__AGY_HIST__" + json.dumps(clean_turns[-24:], ensure_ascii=False))',
   ].join('\n');
 
@@ -2051,4 +2064,77 @@ export async function runAgyCliCommand(
 ): Promise<string> {
   const safeBin = agyBin.replace(/'/g, "'\\''");
   return runCoderPtyCommand(baseUrl, token, agentId, `'${safeBin}' ${subArgs} 2>&1`, 25000);
+}
+
+export async function syncRemoteToolPermissionSetting(
+  baseUrl: string,
+  token: string,
+  agentId: string,
+  toolPermissionValue: '' | 'always-proceed',
+): Promise<void> {
+  const pyCode = [
+    'import json, os',
+    'p = os.path.expanduser("~/.gemini/antigravity-cli/settings.json")',
+    'os.makedirs(os.path.dirname(p), exist_ok=True)',
+    'data = {}',
+    'if os.path.isfile(p):',
+    '  try:',
+    '    with open(p, "r", encoding="utf-8") as f: data = json.load(f) or {}',
+    '  except Exception: data = {}',
+    `val = "${toolPermissionValue}"`,
+    'if val: data["toolPermission"] = val',
+    'else: data.pop("toolPermission", None)',
+    'with open(p, "w", encoding="utf-8") as f: json.dump(data, f, indent=2, ensure_ascii=False)',
+    'print("__PERM_SYNCED__")',
+  ].join('\n');
+  await runCoderPtyCommand(
+    baseUrl,
+    token,
+    agentId,
+    `echo '${toBase64Utf8(pyCode)}' | base64 -d | python3`,
+    10000,
+  );
+}
+
+export async function fetchSessionTokenUsage(
+  baseUrl: string,
+  token: string,
+  agentId: string,
+  conversationId: string,
+): Promise<SessionTokenUsage | null> {
+  const safeId = conversationId.replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!safeId) return null;
+  const pyCode = [
+    'import json, os',
+    `p = os.path.expanduser("~/.gemini/antigravity-cli/brain/${safeId}/.system_generated/logs/transcript.jsonl")`,
+    'if not os.path.isfile(p): raise SystemExit(0)',
+    'si = so = sc = turns = 0',
+    'with open(p, "r", encoding="utf-8", errors="ignore") as f:',
+    '  for ln in f:',
+    '    if "PLANNER_RESPONSE" not in ln: continue',
+    '    try: o = json.loads(ln)',
+    '    except Exception: continue',
+    '    si += int(o.get("input_tokens") or 0)',
+    '    so += int(o.get("output_tokens") or 0)',
+    '    sc += int(o.get("cache_read_tokens") or 0)',
+    '    turns += 1',
+    'hit = round((sc / si) * 100) if si > 0 else 0',
+    'print("__SESS_USAGE__" + json.dumps({"inputTokens": si, "outputTokens": so, "cacheReadTokens": sc, "cacheHitRate": min(100, hit), "turns": turns}))',
+  ].join('\n');
+  const raw = await runCoderPtyCommand(
+    baseUrl,
+    token,
+    agentId,
+    `echo '${toBase64Utf8(pyCode)}' | base64 -d | python3`,
+    10000,
+  );
+  const line = raw.split('\n').find((l) => l.includes('__SESS_USAGE__'));
+  if (!line) return null;
+  try {
+    return JSON.parse(
+      line.slice(line.indexOf('__SESS_USAGE__') + '__SESS_USAGE__'.length).trim(),
+    ) as SessionTokenUsage;
+  } catch {
+    return null;
+  }
 }

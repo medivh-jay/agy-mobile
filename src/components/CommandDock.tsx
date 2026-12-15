@@ -67,7 +67,14 @@ export const CommandDock: React.FC<CommandDockProps> = ({ showInput = false, sho
     isStreaming,
     cancelCurrentPrompt,
     customizations,
+    sessionUsage,
   } = useAcp();
+
+  const fmtTok = (n: number): string => {
+    if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+    if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+    return String(n);
+  };
 
   const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
   const inputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
@@ -534,6 +541,16 @@ export const CommandDock: React.FC<CommandDockProps> = ({ showInput = false, sho
               </TouchableOpacity>
             ) : null}
           </Pressable>
+
+          {/* Subtle Session Token Usage & Cache Hit Rate Footer */}
+          {sessionUsage && (sessionUsage.inputTokens > 0 || sessionUsage.outputTokens > 0) && (
+            <View style={styles.usageFooter}>
+              <Text style={styles.usageFooterText} numberOfLines={1}>
+                输入 {fmtTok(sessionUsage.inputTokens)} · 输出 {fmtTok(sessionUsage.outputTokens)} · 缓存命中{' '}
+                {sessionUsage.cacheHitRate}% ({fmtTok(sessionUsage.cacheReadTokens)})
+              </Text>
+            </View>
+          )}
         </>
       )}
     </View>
@@ -834,5 +851,15 @@ const styles = StyleSheet.create({
     backgroundColor: colors.bgElevated,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  usageFooter: {
+    alignItems: 'flex-end',
+    paddingHorizontal: 2,
+    marginTop: -3,
+  },
+  usageFooterText: {
+    color: colors.textMuted,
+    fontFamily: monoFont,
+    fontSize: 10,
   },
 });

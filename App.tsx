@@ -4,6 +4,7 @@ import { StatusBar } from 'expo-status-bar';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { AgentDetailSheet } from './src/components/AgentDetailSheet';
+import { ApprovalOverlayModal } from './src/components/ApprovalOverlayModal';
 import { BottomNavBar } from './src/components/BottomNavBar';
 import { CoderPluginSheet } from './src/components/CoderPluginSheet';
 import { ConversationListSheet } from './src/components/ConversationListSheet';
@@ -51,7 +52,8 @@ const MainShell: React.FC = () => {
 
       {!keyboardVisible && <BottomNavBar />}
 
-      {/* Global Bottom Sheets */}
+      {/* Global Bottom Sheets & Modals */}
+      <ApprovalOverlayModal />
       <AgentDetailSheet />
       <SwarmAssemblySheet />
       <CoderPluginSheet />

@@ -262,6 +262,14 @@ export interface GitCommitItem {
   date: string;
 }
 
+export interface SessionTokenUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheHitRate: number;
+  turns: number;
+}
+
 export interface DiffLine {
   id: string;
   oldLine?: number;
