@@ -107,6 +107,14 @@ const LAST_CONN_STORAGE_KEY = 'agy_last_connection_v1';
 const PERMISSION_MODE_STORAGE_KEY = 'agy_permission_mode_v1';
 const SHOW_THINKING_STORAGE_KEY = 'agy_show_thinking_v1';
 const LAUNCH_OPTS_STORAGE_KEY = 'agy_launch_opts_v1';
+const MODEL_PREF_STORAGE_KEY = 'agy_model_pref_v1';
+
+interface StoredModelPreference {
+  familyId: string;
+  effort: ThinkingEffort;
+  modelId: string;
+  label?: string;
+}
 
 interface StoredLastConnection {
   mode: ConnectionMode;
@@ -385,6 +393,10 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [endpoint, setEndpoint] = useState('ws://127.0.0.1:4242/acp');
   const [activeModelFamilyId, setActiveModelFamilyId] = useState('');
   const [thinkingEffort, setThinkingEffort] = useState<ThinkingEffort>('high');
+  const thinkingEffortRef = useRef<ThinkingEffort>('high');
+  thinkingEffortRef.current = thinkingEffort;
+  const activeModelFamilyIdRef = useRef('');
+  activeModelFamilyIdRef.current = activeModelFamilyId;
   const [activeModel, setActiveModel] = useState('未加载模型');
   const activeModelRef = useRef('未加载模型');
   activeModelRef.current = activeModel;
@@ -1475,37 +1487,47 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setModelFamilies(families);
     modelFamiliesRef.current = families;
 
-    // Sync selection with server currentModelId or first available model
-    const targetId = currentModelId || activeModelIdRef.current;
+    // Prefer user's persisted/selected modelId first, then server currentModelId
+    const targetId = activeModelIdRef.current || currentModelId;
     if (targetId) {
       for (const fam of families) {
         if (fam.standaloneModelId === targetId) {
           setActiveModelFamilyId(fam.id);
+          activeModelFamilyIdRef.current = fam.id;
           setActiveModel(fam.label);
           activeModelRef.current = fam.label;
           setActiveModelId(targetId);
+          activeModelIdRef.current = targetId;
           return;
         }
         for (const eff of fam.supportedEfforts) {
           if (fam.effortModelIds[eff] === targetId) {
             setActiveModelFamilyId(fam.id);
+            activeModelFamilyIdRef.current = fam.id;
             setThinkingEffort(eff);
+            thinkingEffortRef.current = eff;
             setActiveModel(fam.label);
             activeModelRef.current = fam.label;
             setActiveModelId(targetId);
+            activeModelIdRef.current = targetId;
             return;
           }
         }
       }
     }
 
-    const first = resolveAgyModelSelection(families, families[0].id, 'high');
+    const preferredFamId = activeModelFamilyIdRef.current || families[0].id;
+    const preferredEffort = thinkingEffortRef.current || 'high';
+    const first = resolveAgyModelSelection(families, preferredFamId, preferredEffort);
     if (first.family) {
       setActiveModelFamilyId(first.family.id);
+      activeModelFamilyIdRef.current = first.family.id;
       setThinkingEffort(first.effort);
+      thinkingEffortRef.current = first.effort;
       setActiveModel(first.family.label);
       activeModelRef.current = first.family.label;
       setActiveModelId(first.modelId);
+      activeModelIdRef.current = first.modelId;
     }
   }, []);
 
@@ -2119,13 +2141,15 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (didAutoBootstrapRef.current) return;
     didAutoBootstrapRef.current = true;
     (async () => {
-      const [storedCoder, lastConn, storedPermMode, storedShowThinking, storedLaunchOpts] = await Promise.all([
-        loadStoredCoderConfig(),
-        loadStoredJson<StoredLastConnection>(LAST_CONN_STORAGE_KEY),
-        loadStoredJson<PermissionMode>(PERMISSION_MODE_STORAGE_KEY),
-        loadStoredJson<boolean>(SHOW_THINKING_STORAGE_KEY),
-        loadStoredJson<AcpLaunchOptions>(LAUNCH_OPTS_STORAGE_KEY),
-      ]);
+      const [storedCoder, lastConn, storedPermMode, storedShowThinking, storedLaunchOpts, storedModelPref] =
+        await Promise.all([
+          loadStoredCoderConfig(),
+          loadStoredJson<StoredLastConnection>(LAST_CONN_STORAGE_KEY),
+          loadStoredJson<PermissionMode>(PERMISSION_MODE_STORAGE_KEY),
+          loadStoredJson<boolean>(SHOW_THINKING_STORAGE_KEY),
+          loadStoredJson<AcpLaunchOptions>(LAUNCH_OPTS_STORAGE_KEY),
+          loadStoredJson<StoredModelPreference>(MODEL_PREF_STORAGE_KEY),
+        ]);
       if (storedPermMode && ['strict', 'accept-edits', 'auto', 'bypass'].includes(storedPermMode)) {
         permissionModeRef.current = storedPermMode;
         setPermissionModeState(storedPermMode);
@@ -2136,6 +2160,20 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (storedLaunchOpts) {
         acpLaunchOptionsRef.current = storedLaunchOpts;
         setAcpLaunchOptionsState(storedLaunchOpts);
+      }
+      if (storedModelPref?.modelId) {
+        activeModelFamilyIdRef.current = storedModelPref.familyId || '';
+        setActiveModelFamilyId(storedModelPref.familyId || '');
+        if (storedModelPref.effort) {
+          thinkingEffortRef.current = storedModelPref.effort;
+          setThinkingEffort(storedModelPref.effort);
+        }
+        activeModelIdRef.current = storedModelPref.modelId;
+        setActiveModelId(storedModelPref.modelId);
+        if (storedModelPref.label) {
+          activeModelRef.current = storedModelPref.label;
+          setActiveModel(storedModelPref.label);
+        }
       }
       if (storedCoder) {
         setCoderConfig(storedCoder);
@@ -2270,6 +2308,14 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               .catch(() => undefined),
           )
           .finally(() => {
+            if (activeModelIdRef.current) {
+              clientRef.current
+                .sendRequest('session/set_model', {
+                  sessionId: conv.id,
+                  modelId: activeModelIdRef.current,
+                })
+                .catch(() => undefined);
+            }
             setTimeout(() => {
               suppressReplayRef.current = false;
               activeStreamMsgIdRef.current = null;
@@ -2500,10 +2546,19 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const resolved = resolveAgyModelSelection(modelFamiliesRef.current, familyId, effort);
       if (!resolved.family) return;
       setActiveModelFamilyId(resolved.family.id);
+      activeModelFamilyIdRef.current = resolved.family.id;
       setThinkingEffort(resolved.effort);
+      thinkingEffortRef.current = resolved.effort;
       setActiveModel(resolved.family.label);
+      activeModelRef.current = resolved.family.label;
       setActiveModelId(resolved.modelId);
       activeModelIdRef.current = resolved.modelId;
+      saveStoredJson(MODEL_PREF_STORAGE_KEY, {
+        familyId: resolved.family.id,
+        effort: resolved.effort,
+        modelId: resolved.modelId,
+        label: resolved.family.label,
+      } satisfies StoredModelPreference);
       triggerHaptic('medium');
 
       if (clientRef.current.isConnected() && activeSessionRef.current) {
