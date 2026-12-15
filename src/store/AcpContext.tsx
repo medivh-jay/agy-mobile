@@ -976,10 +976,31 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [appendTerminal, showToast],
   );
 
+  const finalizeStreamingTurn = useCallback(() => {
+    setStreamEvents((prev) => {
+      let changed = false;
+      const next = prev.map((ev) => {
+        const hasStreamingChip = ev.statusChip?.label === '流式输出中';
+        const hasRunningTool = ev.toolCalls?.some((tc) => tc.status === 'running');
+        if (!hasStreamingChip && !hasRunningTool) return ev;
+        changed = true;
+        return {
+          ...ev,
+          statusChip: hasStreamingChip ? undefined : ev.statusChip,
+          toolCalls: hasRunningTool
+            ? ev.toolCalls?.map((tc) => (tc.status === 'running' ? { ...tc, status: 'done' as const } : tc))
+            : ev.toolCalls,
+        };
+      });
+      return changed ? next : prev;
+    });
+  }, []);
+
   const cancelCurrentPrompt = useCallback(async () => {
     triggerHaptic('medium');
     setIsStreaming(false);
     activeStreamMsgIdRef.current = null;
+    finalizeStreamingTurn();
     if (activeSessionRef.current && clientRef.current.isConnected()) {
       await clientRef.current
         .sendRequest('session/cancel', { sessionId: activeSessionRef.current })
@@ -1622,6 +1643,7 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setConnectionError(null);
       setIsStreaming(false);
       activeStreamMsgIdRef.current = null;
+      finalizeStreamingTurn();
 
       if (connectionModeRef.current === 'coder-pty' && lastCoderWsItemRef.current?.agentId) {
         const cfg = coderConfigRef.current;
@@ -2036,6 +2058,7 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       } else if (status === 'disconnected' && hasEverConnectedRef.current) {
         setIsStreaming(false);
         activeStreamMsgIdRef.current = null;
+        finalizeStreamingTurn();
         // Automatic background reconnect with exponential backoff (2s, 4s, 8s, max 12s)
         if (autoReconnectTimerRef.current) clearTimeout(autoReconnectTimerRef.current);
         const delayMs = Math.min(12000, 2000 * Math.pow(2, Math.min(reconnectAttemptRef.current, 3)));
@@ -2630,9 +2653,11 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }));
       } finally {
         setIsStreaming(false);
+        activeStreamMsgIdRef.current = null;
+        finalizeStreamingTurn();
       }
     },
-    [ensureSession, openSwarmSheet, refreshWorkspaceData, showToast, triggerHaptic],
+    [ensureSession, finalizeStreamingTurn, openSwarmSheet, refreshArtifacts, refreshWorkspaceData, showToast, triggerHaptic],
   );
 
   const launchTemplate = useCallback(
