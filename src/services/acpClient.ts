@@ -1,3 +1,4 @@
+import { EmitterSubscription } from 'react-native';
 import {
   ConnectionMode,
   ConnectionStatus,
@@ -5,14 +6,23 @@ import {
   JsonRpcRequest,
   JsonRpcResponse,
   ProtocolLogEntry,
+  SshConnectionConfig,
 } from '../types/acp';
 import { decodeWsData, encodeUtf8, stripAnsi } from './coderClient';
+import {
+  closeNativeSshAcpStream,
+  getSshEventEmitter,
+  openNativeSshAcpStream,
+  writeNativeSshAcpStream,
+} from './sshClient';
 
 export interface AcpClientConfig {
   mode: ConnectionMode;
   endpoint: string;
   token?: string;
   headers?: Record<string, string>;
+  sshConfig?: SshConnectionConfig;
+  sshCommand?: string;
 }
 
 type RNWebSocketConstructor = new (
@@ -48,6 +58,9 @@ export class AgyAcpClient {
   private status: ConnectionStatus = 'disconnected';
   private latencyMs = 0;
   private lineBuffer = '';
+  private sshStreamId: string | null = null;
+  private sshConnected = false;
+  private sshSubs: EmitterSubscription[] = [];
 
   constructor(config: AcpClientConfig) {
     this.config = config;
@@ -62,6 +75,7 @@ export class AgyAcpClient {
   }
 
   public isConnected(): boolean {
+    if (this.config.mode === 'ssh') return this.sshConnected;
     return this.ws !== null && this.ws.readyState === WebSocket.OPEN;
   }
 
@@ -154,6 +168,60 @@ export class AgyAcpClient {
     this.disconnect();
     this.lineBuffer = '';
 
+    // Native SSH ACP transport (runs `agy acp --stdio` directly over SSH exec channel)
+    if (this.config.mode === 'ssh') {
+      const sshCfg = this.config.sshConfig;
+      const sshCmd = this.config.sshCommand;
+      if (!sshCfg || !sshCmd) {
+        this.emitStatus('disconnected', 0, '未配置 SSH 连接信息');
+        return;
+      }
+      const emitter = getSshEventEmitter();
+      if (!emitter) {
+        this.emitStatus('disconnected', 0, '当前平台不支持内置原生 SSH 模块');
+        return;
+      }
+
+      const sid = `ssh-acp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      this.sshStreamId = sid;
+      this.sshConnected = false;
+      this.emitStatus('connecting', 0);
+
+      this.sshSubs = [
+        emitter.addListener('sshAcpOpen', (ev: { streamId?: string; latencyMs?: number }) => {
+          if (ev.streamId !== this.sshStreamId) return;
+          this.sshConnected = true;
+          this.emitStatus('connected', ev.latencyMs ?? 1);
+        }),
+        emitter.addListener('sshAcpData', (ev: { streamId?: string; data?: string }) => {
+          if (ev.streamId !== this.sshStreamId || !ev.data) return;
+          this.lineBuffer += stripAnsi(ev.data);
+          const parts = this.lineBuffer.split('\n');
+          this.lineBuffer = parts.pop() ?? '';
+          for (const line of parts) {
+            this.dispatchJsonMessage(line);
+          }
+        }),
+        emitter.addListener('sshAcpError', (ev: { streamId?: string; message?: string }) => {
+          if (ev.streamId !== this.sshStreamId) return;
+          this.sshConnected = false;
+          this.emitStatus('disconnected', 0, ev.message || 'SSH 连接失败');
+        }),
+        emitter.addListener('sshAcpClose', (ev: { streamId?: string; reason?: string }) => {
+          if (ev.streamId !== this.sshStreamId) return;
+          this.sshConnected = false;
+          this.emitStatus('disconnected', 0, ev.reason);
+        }),
+      ];
+
+      openNativeSshAcpStream(sid, sshCfg, sshCmd).catch((err) => {
+        if (this.sshStreamId !== sid) return;
+        this.sshConnected = false;
+        this.emitStatus('disconnected', 0, err instanceof Error ? err.message : 'SSH 连接失败');
+      });
+      return;
+    }
+
     if (!this.config.endpoint.trim()) {
       this.emitStatus('disconnected', 0, '未配置 WebSocket 地址');
       return;
@@ -231,6 +299,13 @@ export class AgyAcpClient {
   public disconnect() {
     this.stopPingLoop();
     this.lineBuffer = '';
+    if (this.sshStreamId) {
+      closeNativeSshAcpStream(this.sshStreamId);
+      this.sshStreamId = null;
+    }
+    this.sshConnected = false;
+    this.sshSubs.forEach((s) => s.remove());
+    this.sshSubs = [];
     if (this.ws) {
       this.ws.onopen = null;
       this.ws.onmessage = null;
@@ -268,8 +343,13 @@ export class AgyAcpClient {
   }
 
   private writeWire(payload: unknown) {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     const serialized = JSON.stringify(payload);
+    if (this.config.mode === 'ssh') {
+      if (!this.sshConnected || !this.sshStreamId) return;
+      writeNativeSshAcpStream(this.sshStreamId, `${serialized}\n`).catch(() => undefined);
+      return;
+    }
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     if (this.config.mode === 'coder-pty') {
       // Coder PTY WebSocket expects binary frame containing JSON `{ data: "..." }`
       this.ws.send(encodeUtf8(JSON.stringify({ data: `${serialized}\n` })));
@@ -283,7 +363,7 @@ export class AgyAcpClient {
     params: Record<string, unknown> = {},
     timeoutMs?: number,
   ): Promise<T> {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+    if (!this.isConnected()) {
       throw new Error('未连接到 agy acp 服务端');
     }
     const id = this.requestId++;
@@ -336,7 +416,7 @@ export class AgyAcpClient {
   }
 
   public sendResponse(id: number | string, result?: unknown, error?: { code: number; message: string }) {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    if (!this.isConnected()) return;
     const payload: JsonRpcResponse = error
       ? { jsonrpc: '2.0', id, error }
       : { jsonrpc: '2.0', id, result: result ?? {} };

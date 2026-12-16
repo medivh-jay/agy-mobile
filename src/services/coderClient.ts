@@ -1,4 +1,10 @@
 import {
+  getActiveSshConfig,
+  runSshCommand,
+  SSH_VIRTUAL_AGENT_ID,
+  SSH_VIRTUAL_BASE_URL,
+} from './sshClient';
+import {
   AcpLaunchOptions,
   AgyConversationItem,
   AgyCustomizationItem,
@@ -262,6 +268,13 @@ export function runCoderPtyCommand(
   shellScript: string,
   timeoutMs = 15000,
 ): Promise<string> {
+  // Unified remote command transport: transparently route to native SSH when connected via SSH!
+  if (agentId === SSH_VIRTUAL_AGENT_ID || baseUrl === SSH_VIRTUAL_BASE_URL) {
+    const sshCfg = getActiveSshConfig();
+    if (!sshCfg) return Promise.reject(new Error('未配置活跃的 SSH 连接'));
+    return runSshCommand(sshCfg, shellScript, timeoutMs);
+  }
+
   return new Promise((resolve, reject) => {
     const startMarker = '__AGY_PTY_START__';
     const eofMarker = '__AGY_PTY_EOF__';

@@ -2,7 +2,7 @@ export type TabRoute = 'hub' | 'stream' | 'panel' | 'tools' | 'settings';
 
 export type AuxiliaryView = 'none' | 'review' | 'files' | 'terminal' | 'tasks' | 'artifacts' | 'swarm';
 
-export type ConnectionMode = 'coder-pty' | 'websocket' | 'ssh-tunnel' | 'lan-bridge';
+export type ConnectionMode = 'coder-pty' | 'ssh' | 'websocket' | 'ssh-tunnel' | 'lan-bridge';
 
 export type ConnectionStatus = 'connected' | 'connecting' | 'reconnecting' | 'disconnected';
 
@@ -216,14 +216,34 @@ export interface AcpLaunchOptions {
   agent: string;
 }
 
+export interface SshConnectionConfig {
+  host: string;
+  port: number;
+  username: string;
+  authType: 'password' | 'key';
+  password?: string;
+  privateKey?: string;
+  passphrase?: string;
+}
+
 export interface SavedConnectionProfile {
   id: string;
   name: string;
-  type: 'coder' | 'direct';
+  type: 'coder' | 'ssh' | 'direct';
+  // Coder
   coderServerUrl?: string;
   coderSessionToken?: string;
   coderWorkspaceId?: string;
   coderWorkspaceName?: string;
+  // Native SSH
+  sshHost?: string;
+  sshPort?: number;
+  sshUsername?: string;
+  sshAuthType?: 'password' | 'key';
+  sshPassword?: string;
+  sshPrivateKey?: string;
+  sshPassphrase?: string;
+  // Legacy direct
   mode?: ConnectionMode;
   endpoint?: string;
   token?: string;

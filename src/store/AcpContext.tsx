@@ -56,6 +56,14 @@ import {
   uninstallRemotePlugin,
 } from '../services/coderClient';
 import {
+  buildSshAcpCommand,
+  getActiveSshConfig,
+  setActiveSshConfig,
+  SSH_VIRTUAL_AGENT_ID,
+  SSH_VIRTUAL_BASE_URL,
+  SSH_VIRTUAL_TOKEN,
+} from '../services/sshClient';
+import {
   resolveAgyModelSelection,
   SECURITY_MODE_LABELS,
 } from '../services/presets';
@@ -92,6 +100,7 @@ import {
   SavedConnectionProfile,
   ScheduleItem,
   SessionTokenUsage,
+  SshConnectionConfig,
   StreamEvent,
   SwarmConfig,
   SwarmTemplate,
@@ -131,6 +140,7 @@ interface StoredLastConnection {
   endpoint?: string;
   token?: string;
   coderWorkspaceId?: string;
+  profileId?: string;
 }
 
 async function loadStoredJson<T>(key: string): Promise<T | null> {
@@ -511,6 +521,16 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   connectionModeRef.current = connectionMode;
   const activeCoderAgentRef = useRef<string | null>(activeCoderAgentId);
   activeCoderAgentRef.current = activeCoderAgentId;
+  const lastSshProfileRef = useRef<SavedConnectionProfile | null>(null);
+  const connectSshProfileRef = useRef<(p: SavedConnectionProfile) => Promise<void>>(async () => undefined);
+
+  const isRemoteShell = () =>
+    connectionModeRef.current === 'coder-pty' || connectionModeRef.current === 'ssh';
+
+  const getExecCfg = () =>
+    connectionModeRef.current === 'ssh'
+      ? { serverUrl: SSH_VIRTUAL_BASE_URL, sessionToken: SSH_VIRTUAL_TOKEN }
+      : coderConfigRef.current;
 
   const triggerHaptic = useCallback(
     (style: 'light' | 'medium' | 'success' | 'error' = 'light') => {
@@ -564,7 +584,13 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const normalized: SavedConnectionProfile = {
         ...input,
         id: input.id || `conn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        name: input.name.trim() || (input.type === 'coder' ? input.coderWorkspaceName || 'Coder 连接' : input.endpoint || '直连 ACP'),
+        name:
+          input.name.trim() ||
+          (input.type === 'coder'
+            ? input.coderWorkspaceName || 'Coder 连接'
+            : input.type === 'ssh'
+              ? `${input.sshUsername || 'root'}@${input.sshHost || 'ssh'}`
+              : input.endpoint || '直连 ACP'),
         coderServerUrl: input.coderServerUrl ? normalizeCoderBaseUrl(input.coderServerUrl) : undefined,
         updatedAt: now,
       };
@@ -753,8 +779,8 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const closeConversationSheet = useCallback(() => setIsConversationSheetOpen(false), []);
 
   const refreshQuota = useCallback(async () => {
-    if (connectionModeRef.current !== 'coder-pty' || !activeCoderAgentRef.current) return;
-    const cfg = coderConfigRef.current;
+    if (!isRemoteShell() || !activeCoderAgentRef.current) return;
+    const cfg = getExecCfg();
     if (!cfg.serverUrl || !cfg.sessionToken) return;
     setIsLoadingQuota(true);
     try {
@@ -773,8 +799,8 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const refreshSessionUsage = useCallback(async (overrideConvId?: string) => {
-    if (connectionModeRef.current !== 'coder-pty' || !activeCoderAgentRef.current) return;
-    const cfg = coderConfigRef.current;
+    if (!isRemoteShell() || !activeCoderAgentRef.current) return;
+    const cfg = getExecCfg();
     const cid = overrideConvId ?? activeSessionRef.current;
     if (!cfg.serverUrl || !cfg.sessionToken || !cid) {
       setSessionUsage(null);
@@ -794,8 +820,8 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const refreshRemoteMcpServers = useCallback(async () => {
-    if (connectionModeRef.current !== 'coder-pty' || !activeCoderAgentRef.current) return;
-    const cfg = coderConfigRef.current;
+    if (!isRemoteShell() || !activeCoderAgentRef.current) return;
+    const cfg = getExecCfg();
     if (!cfg.serverUrl || !cfg.sessionToken) return;
     setIsLoadingMcp(true);
     try {
@@ -815,11 +841,11 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const addMcpServer = useCallback(
     async (name: string, target: string, transport: 'http' | 'stdio') => {
-      if (connectionModeRef.current !== 'coder-pty' || !activeCoderAgentRef.current) {
+      if (!isRemoteShell() || !activeCoderAgentRef.current) {
         showToast('请先连接 Coder Workspace', 'amber');
         return;
       }
-      const cfg = coderConfigRef.current;
+      const cfg = getExecCfg();
       try {
         await addRemoteMcpServer(
           cfg.serverUrl,
@@ -842,8 +868,8 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const removeMcpServer = useCallback(
     async (name: string) => {
-      if (connectionModeRef.current !== 'coder-pty' || !activeCoderAgentRef.current) return;
-      const cfg = coderConfigRef.current;
+      if (!isRemoteShell() || !activeCoderAgentRef.current) return;
+      const cfg = getExecCfg();
       try {
         await removeRemoteMcpServer(
           cfg.serverUrl,
@@ -863,8 +889,8 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const refreshPlugins = useCallback(async () => {
-    if (connectionModeRef.current !== 'coder-pty' || !activeCoderAgentRef.current) return;
-    const cfg = coderConfigRef.current;
+    if (!isRemoteShell() || !activeCoderAgentRef.current) return;
+    const cfg = getExecCfg();
     if (!cfg.serverUrl || !cfg.sessionToken) return;
     setIsLoadingPlugins(true);
     try {
@@ -884,8 +910,8 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const togglePlugin = useCallback(
     async (name: string, enable: boolean) => {
-      if (connectionModeRef.current !== 'coder-pty' || !activeCoderAgentRef.current) return;
-      const cfg = coderConfigRef.current;
+      if (!isRemoteShell() || !activeCoderAgentRef.current) return;
+      const cfg = getExecCfg();
       setPlugins((prev) => prev.map((p) => (p.name === name ? { ...p, enabled: enable } : p)));
       try {
         await toggleRemotePlugin(
@@ -908,8 +934,8 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const installPlugin = useCallback(
     async (target: string) => {
-      if (connectionModeRef.current !== 'coder-pty' || !activeCoderAgentRef.current || !target.trim()) return;
-      const cfg = coderConfigRef.current;
+      if (!isRemoteShell() || !activeCoderAgentRef.current || !target.trim()) return;
+      const cfg = getExecCfg();
       try {
         await installRemotePlugin(
           cfg.serverUrl,
@@ -930,8 +956,8 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const uninstallPlugin = useCallback(
     async (name: string) => {
-      if (connectionModeRef.current !== 'coder-pty' || !activeCoderAgentRef.current) return;
-      const cfg = coderConfigRef.current;
+      if (!isRemoteShell() || !activeCoderAgentRef.current) return;
+      const cfg = getExecCfg();
       try {
         await uninstallRemotePlugin(
           cfg.serverUrl,
@@ -951,8 +977,8 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const refreshCustomizations = useCallback(async () => {
-    if (connectionModeRef.current !== 'coder-pty' || !activeCoderAgentRef.current) return;
-    const cfg = coderConfigRef.current;
+    if (!isRemoteShell() || !activeCoderAgentRef.current) return;
+    const cfg = getExecCfg();
     if (!cfg.serverUrl || !cfg.sessionToken) return;
     try {
       const list = await fetchRemoteCustomizations(
@@ -969,8 +995,8 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const refreshArtifacts = useCallback(async (overrideConvId?: string) => {
-    if (connectionModeRef.current !== 'coder-pty' || !activeCoderAgentRef.current) return;
-    const cfg = coderConfigRef.current;
+    if (!isRemoteShell() || !activeCoderAgentRef.current) return;
+    const cfg = getExecCfg();
     if (!cfg.serverUrl || !cfg.sessionToken) return;
     setIsLoadingArtifacts(true);
     try {
@@ -989,16 +1015,16 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const previewArtifact = useCallback(async (absPath: string): Promise<FilePreviewResult> => {
-    if (connectionModeRef.current !== 'coder-pty' || !activeCoderAgentRef.current) {
+    if (!isRemoteShell() || !activeCoderAgentRef.current) {
       return { kind: 'binary', sizeBytes: 0, message: '未连接到 Coder Workspace' };
     }
-    const cfg = coderConfigRef.current;
+    const cfg = getExecCfg();
     return previewAbsoluteFile(cfg.serverUrl, cfg.sessionToken, activeCoderAgentRef.current, absPath);
   }, []);
 
   const refreshSwarmWorkers = useCallback(async () => {
-    if (connectionModeRef.current !== 'coder-pty' || !activeCoderAgentRef.current) return;
-    const cfg = coderConfigRef.current;
+    if (!isRemoteShell() || !activeCoderAgentRef.current) return;
+    const cfg = getExecCfg();
     if (!cfg.serverUrl || !cfg.sessionToken) return;
     try {
       const list = await fetchSwarmWorkers(
@@ -1014,8 +1040,8 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const refreshSchedules = useCallback(async () => {
-    if (connectionModeRef.current !== 'coder-pty' || !activeCoderAgentRef.current) return;
-    const cfg = coderConfigRef.current;
+    if (!isRemoteShell() || !activeCoderAgentRef.current) return;
+    const cfg = getExecCfg();
     if (!cfg.serverUrl || !cfg.sessionToken) return;
     try {
       const list = await fetchRemoteSchedules(
@@ -1032,8 +1058,8 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const killTask = useCallback(
     async (pid: number) => {
-      if (connectionModeRef.current !== 'coder-pty' || !activeCoderAgentRef.current) return;
-      const cfg = coderConfigRef.current;
+      if (!isRemoteShell() || !activeCoderAgentRef.current) return;
+      const cfg = getExecCfg();
       try {
         await killRemoteProcess(cfg.serverUrl, cfg.sessionToken, activeCoderAgentRef.current, pid);
         triggerHaptic('medium');
@@ -1054,8 +1080,27 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       saveStoredJson(LAUNCH_OPTS_STORAGE_KEY, merged);
       triggerHaptic('medium');
 
+      if (connectionModeRef.current === 'ssh' && getActiveSshConfig()) {
+        const sshCfg = getActiveSshConfig()!;
+        const sshCmd = buildSshAcpCommand(
+          activeAgyBinRef.current || 'agy',
+          activeCoderCwdRef.current,
+          permissionModeRef.current === 'bypass',
+          merged,
+        );
+        clientRef.current.updateConfig({
+          mode: 'ssh',
+          endpoint: `ssh://${sshCfg.username}@${sshCfg.host}:${sshCfg.port || 22}`,
+          sshConfig: sshCfg,
+          sshCommand: sshCmd,
+        });
+        clientRef.current.connect();
+        showToast('已应用 ACP 启动参数，正在通过 SSH 重连...', 'emerald');
+        return;
+      }
+
       if (connectionModeRef.current === 'coder-pty' && lastCoderWsItemRef.current?.agentId) {
-        const cfg = coderConfigRef.current;
+        const cfg = getExecCfg();
         const wsItem = lastCoderWsItemRef.current;
         if (cfg.serverUrl && cfg.sessionToken && wsItem.agentId) {
           const ptyUrl = buildCoderAcpPtyUrl(
@@ -1084,11 +1129,11 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const runAgyMaintenance = useCallback(
     async (action: 'update' | 'rc-status' | 'rc-start' | 'rc-stop' | 'logout'): Promise<string> => {
-      if (connectionModeRef.current !== 'coder-pty' || !activeCoderAgentRef.current) {
+      if (!isRemoteShell() || !activeCoderAgentRef.current) {
         showToast('请先连接 Coder Workspace', 'amber');
         return '未连接 Coder Workspace';
       }
-      const cfg = coderConfigRef.current;
+      const cfg = getExecCfg();
       const map: Record<typeof action, string> = {
         update: 'update',
         'rc-status': 'remote-control status',
@@ -1224,8 +1269,8 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const deleteConversation = useCallback(
     async (convId: string) => {
-      if (connectionModeRef.current !== 'coder-pty' || !activeCoderAgentRef.current) return;
-      const cfg = coderConfigRef.current;
+      if (!isRemoteShell() || !activeCoderAgentRef.current) return;
+      const cfg = getExecCfg();
       try {
         await deleteRemoteConversation(
           cfg.serverUrl,
@@ -1260,8 +1305,8 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const compactConversation = useCallback(
     async (convId: string) => {
-      if (connectionModeRef.current !== 'coder-pty' || !activeCoderAgentRef.current) return;
-      const cfg = coderConfigRef.current;
+      if (!isRemoteShell() || !activeCoderAgentRef.current) return;
+      const cfg = getExecCfg();
       try {
         await compactRemoteConversation(
           cfg.serverUrl,
@@ -1280,8 +1325,8 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const refreshGitBranches = useCallback(async () => {
-    if (connectionModeRef.current !== 'coder-pty' || !activeCoderAgentRef.current) return;
-    const cfg = coderConfigRef.current;
+    if (!isRemoteShell() || !activeCoderAgentRef.current) return;
+    const cfg = getExecCfg();
     const cwd = activeCoderCwdRef.current;
     if (!cfg.serverUrl || !cfg.sessionToken || !cwd) return;
     try {
@@ -1294,8 +1339,8 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const refreshGitCommits = useCallback(async () => {
-    if (connectionModeRef.current !== 'coder-pty' || !activeCoderAgentRef.current) return;
-    const cfg = coderConfigRef.current;
+    if (!isRemoteShell() || !activeCoderAgentRef.current) return;
+    const cfg = getExecCfg();
     const cwd = activeCoderCwdRef.current;
     if (!cfg.serverUrl || !cfg.sessionToken || !cwd) return;
     setIsLoadingCommits(true);
@@ -1310,16 +1355,16 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const loadCommitDiff = useCallback(async (commitHash: string): Promise<DiffFile[]> => {
-    if (connectionModeRef.current !== 'coder-pty' || !activeCoderAgentRef.current) return [];
-    const cfg = coderConfigRef.current;
+    if (!isRemoteShell() || !activeCoderAgentRef.current) return [];
+    const cfg = getExecCfg();
     const cwd = activeCoderCwdRef.current;
     if (!cfg.serverUrl || !cfg.sessionToken || !cwd) return [];
     return fetchRemoteCommitDiff(cfg.serverUrl, cfg.sessionToken, activeCoderAgentRef.current, cwd, commitHash);
   }, []);
 
   const refreshBackgroundTasks = useCallback(async (overrideConvId?: string) => {
-    if (connectionModeRef.current !== 'coder-pty' || !activeCoderAgentRef.current) return;
-    const cfg = coderConfigRef.current;
+    if (!isRemoteShell() || !activeCoderAgentRef.current) return;
+    const cfg = getExecCfg();
     if (!cfg.serverUrl || !cfg.sessionToken) return;
     setIsLoadingTasks(true);
     try {
@@ -1338,10 +1383,10 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const readTaskLog = useCallback(async (logPath: string): Promise<string> => {
-    if (connectionModeRef.current !== 'coder-pty' || !activeCoderAgentRef.current) {
+    if (!isRemoteShell() || !activeCoderAgentRef.current) {
       return '当前未连接到 Coder Workspace';
     }
-    const cfg = coderConfigRef.current;
+    const cfg = getExecCfg();
     if (!cfg.serverUrl || !cfg.sessionToken) return '缺少 Coder 凭证';
     return readBackgroundTaskLog(cfg.serverUrl, cfg.sessionToken, activeCoderAgentRef.current, logPath);
   }, []);
@@ -1378,8 +1423,38 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         (prevMode === 'bypass') !== (mode === 'bypass') ||
         (needsStrictSync && (prevMode === 'auto' || prevMode === 'bypass' || prevMode === mode));
 
+      if (connectionModeRef.current === 'ssh' && getActiveSshConfig()) {
+        const sshCfg = getActiveSshConfig()!;
+        if (needsStrictSync) {
+          await syncRemoteToolPermissionSetting(
+            SSH_VIRTUAL_BASE_URL,
+            SSH_VIRTUAL_TOKEN,
+            SSH_VIRTUAL_AGENT_ID,
+            '',
+          ).catch(() => undefined);
+        }
+        if (needsRestart) {
+          const sshCmd = buildSshAcpCommand(
+            activeAgyBinRef.current || 'agy',
+            activeCoderCwdRef.current,
+            mode === 'bypass',
+            acpLaunchOptionsRef.current,
+          );
+          clientRef.current.updateConfig({
+            mode: 'ssh',
+            endpoint: `ssh://${sshCfg.username}@${sshCfg.host}:${sshCfg.port || 22}`,
+            sshConfig: sshCfg,
+            sshCommand: sshCmd,
+          });
+          clientRef.current.connect();
+          appendTerminal('sys', `[SSH 权限模式] 已切换为 ${labels[mode]}，正在重启 ACP...`);
+          showToast(`已切换为 ${labels[mode]}，正在重连生效`, mode === 'bypass' ? 'amber' : 'emerald');
+          return;
+        }
+      }
+
       if (connectionModeRef.current === 'coder-pty' && lastCoderWsItemRef.current?.agentId) {
-        const cfg = coderConfigRef.current;
+        const cfg = getExecCfg();
         const wsItem = lastCoderWsItemRef.current;
         if (cfg.serverUrl && cfg.sessionToken && wsItem.agentId) {
           if (needsStrictSync) {
@@ -1423,8 +1498,8 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const client = clientRef.current;
 
     // Mode 1: Coder PTY mode -> query git diff & files directly over Coder PTY
-    if (connectionModeRef.current === 'coder-pty' && activeCoderAgentRef.current) {
-      const cfg = coderConfigRef.current;
+    if (isRemoteShell() && activeCoderAgentRef.current) {
+      const cfg = getExecCfg();
       const agentId = activeCoderAgentRef.current;
       const cwd = activeCoderCwdRef.current;
       if (!cfg.serverUrl || !cfg.sessionToken) return;
@@ -1491,8 +1566,8 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const checkoutGitBranch = useCallback(
     async (branch: string) => {
-      if (connectionModeRef.current !== 'coder-pty' || !activeCoderAgentRef.current) return;
-      const cfg = coderConfigRef.current;
+      if (!isRemoteShell() || !activeCoderAgentRef.current) return;
+      const cfg = getExecCfg();
       const cwd = activeCoderCwdRef.current;
       if (!cfg.serverUrl || !cfg.sessionToken || !cwd) return;
       try {
@@ -1513,8 +1588,8 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const discardGitFile = useCallback(
     async (relPath: string) => {
-      if (connectionModeRef.current !== 'coder-pty' || !activeCoderAgentRef.current) return;
-      const cfg = coderConfigRef.current;
+      if (!isRemoteShell() || !activeCoderAgentRef.current) return;
+      const cfg = getExecCfg();
       const cwd = activeCoderCwdRef.current;
       if (!cfg.serverUrl || !cfg.sessionToken || !cwd) return;
       try {
@@ -1531,11 +1606,11 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const saveWorkspaceFile = useCallback(
     async (relPath: string, content: string) => {
-      if (connectionModeRef.current !== 'coder-pty' || !activeCoderAgentRef.current) {
+      if (!isRemoteShell() || !activeCoderAgentRef.current) {
         showToast('未连接 Coder Workspace', 'amber');
         return;
       }
-      const cfg = coderConfigRef.current;
+      const cfg = getExecCfg();
       try {
         await saveRemoteWorkspaceFile(
           cfg.serverUrl,
@@ -1764,8 +1839,8 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const refreshAgyModels = useCallback(async () => {
-    if (connectionModeRef.current !== 'coder-pty' || !activeCoderAgentRef.current) return;
-    const cfg = coderConfigRef.current;
+    if (!isRemoteShell() || !activeCoderAgentRef.current) return;
+    const cfg = getExecCfg();
     if (!cfg.serverUrl || !cfg.sessionToken) return;
     setIsLoadingModels(true);
     try {
@@ -1841,8 +1916,8 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const syncLatestRemoteState = useCallback(async () => {
     refreshWorkspaceData();
 
-    if (connectionModeRef.current !== 'coder-pty' || !activeCoderAgentRef.current) return;
-    const cfg = coderConfigRef.current;
+    if (!isRemoteShell() || !activeCoderAgentRef.current) return;
+    const cfg = getExecCfg();
     const agentId = activeCoderAgentRef.current;
     if (!cfg.serverUrl || !cfg.sessionToken) return;
 
@@ -1860,7 +1935,10 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     // 2. Refresh projects, conversation list & daily token heatmap without clobbering active selection
-    const wsId = lastCoderWsItemRef.current?.id;
+    const wsId =
+      connectionModeRef.current === 'ssh'
+        ? `ssh-${lastSshProfileRef.current?.id || 'host'}`
+        : lastCoderWsItemRef.current?.id;
     if (wsId) {
       scanAntigravityProjects(
         cfg.serverUrl,
@@ -1900,8 +1978,29 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       activeStreamMsgIdRef.current = null;
       finalizeStreamingTurn();
 
+      if (connectionModeRef.current === 'ssh' && getActiveSshConfig()) {
+        const sshCfg = getActiveSshConfig()!;
+        const sshCmd = buildSshAcpCommand(
+          activeAgyBinRef.current || 'agy',
+          activeCoderCwdRef.current,
+          permissionModeRef.current === 'bypass',
+          acpLaunchOptionsRef.current,
+        );
+        const ep = `ssh://${sshCfg.username}@${sshCfg.host}:${sshCfg.port || 22}`;
+        setEndpoint(ep);
+        clientRef.current.updateConfig({
+          mode: 'ssh',
+          endpoint: ep,
+          sshConfig: sshCfg,
+          sshCommand: sshCmd,
+        });
+        clientRef.current.connect();
+        if (toastText) showToast(toastText, 'blue');
+        return;
+      }
+
       if (connectionModeRef.current === 'coder-pty' && lastCoderWsItemRef.current?.agentId) {
-        const cfg = coderConfigRef.current;
+        const cfg = getExecCfg();
         const wsItem = lastCoderWsItemRef.current;
         if (cfg.serverUrl && cfg.sessionToken && wsItem.agentId) {
           const ptyUrl = buildCoderAcpPtyUrl(
@@ -2459,7 +2558,15 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         coderConfigRef.current = storedCoder;
       }
 
-      if (lastConn?.mode === 'coder-pty' && storedCoder?.enabled && storedCoder.serverUrl && storedCoder.sessionToken) {
+      if (lastConn?.mode === 'ssh' && lastConn.profileId) {
+        const sshProf = savedConnectionsRef.current.find(
+          (p) => p.id === lastConn.profileId && p.type === 'ssh',
+        );
+        if (sshProf) {
+          connectSshProfileRef.current(sshProf);
+          return;
+        }
+      } else if (lastConn?.mode === 'coder-pty' && storedCoder?.enabled && storedCoder.serverUrl && storedCoder.sessionToken) {
         try {
           const list = await listCoderWorkspaces(storedCoder.serverUrl, storedCoder.sessionToken);
           setCoderWorkspaces(list);
@@ -2603,8 +2710,8 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       // Load clean structured Antigravity transcript (USER_INPUT + thinking + toolCalls + Markdown)
-      if (connectionModeRef.current === 'coder-pty' && activeCoderAgentRef.current) {
-        const cfg = coderConfigRef.current;
+      if (isRemoteShell() && activeCoderAgentRef.current) {
+        const cfg = getExecCfg();
         try {
           const hist = await fetchAntigravityTranscript(
             cfg.serverUrl,
@@ -2645,12 +2752,12 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     async (rawName: string) => {
       const name = rawName.trim();
       if (!name) return;
-      if (connectionModeRef.current !== 'coder-pty' || !activeCoderAgentRef.current) {
+      if (!isRemoteShell() || !activeCoderAgentRef.current) {
         showToast('请先通过 Coder 插件连接 Workspace', 'amber');
         setIsCoderSheetOpen(true);
         return;
       }
-      const cfg = coderConfigRef.current;
+      const cfg = getExecCfg();
       try {
         const created = await createCoderProjectDir(
           cfg.serverUrl,
@@ -2701,7 +2808,7 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [activeWorkspace?.name, showToast, triggerHaptic]);
 
   const openFolderPicker = useCallback(() => {
-    if (connectionModeRef.current !== 'coder-pty' || !activeCoderAgentRef.current) {
+    if (!isRemoteShell() || !activeCoderAgentRef.current) {
       showToast('请先在设置中连接 Coder Workspace', 'amber');
       setIsCoderSheetOpen(true);
       return;
@@ -2713,7 +2820,7 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const closeFolderPicker = useCallback(() => setIsFolderPickerOpen(false), []);
 
   const browseRemoteDirectories = useCallback(async (dirPath?: string) => {
-    const cfg = coderConfigRef.current;
+    const cfg = getExecCfg();
     if (!activeCoderAgentRef.current || !cfg.serverUrl || !cfg.sessionToken) {
       return { currentPath: '/home/coder', parentPath: null, dirs: [] };
     }
@@ -2721,7 +2828,7 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const createRemoteFolder = useCallback(async (parentDir: string, folderName: string) => {
-    const cfg = coderConfigRef.current;
+    const cfg = getExecCfg();
     if (!activeCoderAgentRef.current || !cfg.serverUrl || !cfg.sessionToken) {
       throw new Error('未连接 Coder Workspace');
     }
@@ -2739,7 +2846,7 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const selectFolderAsProject = useCallback(
     async (dirPath: string) => {
-      const cfg = coderConfigRef.current;
+      const cfg = getExecCfg();
       if (!activeCoderAgentRef.current || !cfg.serverUrl || !cfg.sessionToken) return;
       try {
         const info = await inspectRemoteProjectDir(
@@ -3141,8 +3248,8 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         prev.map((t) => (t.id === toolId ? { ...t, policy: nextPolicy } : t)),
       );
 
-      if (connectionModeRef.current === 'coder-pty' && activeCoderAgentRef.current) {
-        const cfg = coderConfigRef.current;
+      if (isRemoteShell() && activeCoderAgentRef.current) {
+        const cfg = getExecCfg();
         if (cfg.serverUrl && cfg.sessionToken) {
           try {
             await toggleRemoteMcpServer(
@@ -3206,8 +3313,8 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       triggerHaptic('light');
       appendTerminal('cmd', `$ ${trimmed}`);
 
-      if (connectionModeRef.current === 'coder-pty' && activeCoderAgentRef.current) {
-        const cfg = coderConfigRef.current;
+      if (isRemoteShell() && activeCoderAgentRef.current) {
+        const cfg = getExecCfg();
         const cwd = activeCoderCwdRef.current;
         const cdCmd = cwd ? `cd '${cwd.replace(/'/g, "'\\''")}' 2>/dev/null; ` : '';
         try {
@@ -3245,8 +3352,8 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const readWorkspaceFile = useCallback(async (relPath: string): Promise<string> => {
-    if (connectionModeRef.current === 'coder-pty' && activeCoderAgentRef.current) {
-      const cfg = coderConfigRef.current;
+    if (isRemoteShell() && activeCoderAgentRef.current) {
+      const cfg = getExecCfg();
       return readRemoteFileContent(
         cfg.serverUrl,
         cfg.sessionToken,
@@ -3259,8 +3366,8 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const browseWorkspaceDirectory = useCallback(async (relSubDir = ''): Promise<WorkspaceFileNode[]> => {
-    if (connectionModeRef.current === 'coder-pty' && activeCoderAgentRef.current) {
-      const cfg = coderConfigRef.current;
+    if (isRemoteShell() && activeCoderAgentRef.current) {
+      const cfg = getExecCfg();
       return listWorkspaceDirectory(
         cfg.serverUrl,
         cfg.sessionToken,
@@ -3273,8 +3380,8 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const previewWorkspaceFile = useCallback(async (relPath: string): Promise<FilePreviewResult> => {
-    if (connectionModeRef.current === 'coder-pty' && activeCoderAgentRef.current) {
-      const cfg = coderConfigRef.current;
+    if (isRemoteShell() && activeCoderAgentRef.current) {
+      const cfg = getExecCfg();
       return previewRemoteWorkspaceFile(
         cfg.serverUrl,
         cfg.sessionToken,
@@ -3295,8 +3402,8 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const clean = fileName.trim().replace(/^\/+/, '');
       if (!clean || clean.includes('..')) return;
 
-      if (connectionModeRef.current === 'coder-pty' && activeCoderAgentRef.current) {
-        const cfg = coderConfigRef.current;
+      if (isRemoteShell() && activeCoderAgentRef.current) {
+        const cfg = getExecCfg();
         const cwd = activeCoderCwdRef.current;
         const cdCmd = cwd ? `cd '${cwd.replace(/'/g, "'\\''")}' 2>/dev/null; ` : '';
         try {
@@ -3333,8 +3440,8 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const commitWorkspaceDiff = useCallback(async (customMessage?: string) => {
     const commitMsg = (customMessage?.trim() || 'chore: commit via Antigravity ACP Mobile').replace(/"/g, '\\"');
-    if (connectionModeRef.current === 'coder-pty' && activeCoderAgentRef.current) {
-      const cfg = coderConfigRef.current;
+    if (isRemoteShell() && activeCoderAgentRef.current) {
+      const cfg = getExecCfg();
       const cwd = activeCoderCwdRef.current;
       const cdCmd = cwd ? `cd '${cwd.replace(/'/g, "'\\''")}' 2>/dev/null; ` : '';
       try {
@@ -3426,12 +3533,182 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [saveConnectionProfile, showToast],
   );
 
+  const connectSshProfile = useCallback(
+    async (profile: SavedConnectionProfile) => {
+      if (!profile.sshHost?.trim() || !profile.sshUsername?.trim()) {
+        showToast('请填写完整的 SSH 主机与用户名', 'amber');
+        return;
+      }
+      const sshCfg: SshConnectionConfig = {
+        host: profile.sshHost.trim(),
+        port: profile.sshPort || 22,
+        username: profile.sshUsername.trim(),
+        authType: profile.sshAuthType || (profile.sshPrivateKey ? 'key' : 'password'),
+        password: profile.sshPassword,
+        privateKey: profile.sshPrivateKey,
+        passphrase: profile.sshPassphrase,
+      };
+      triggerHaptic('medium');
+      setActiveSshConfig(sshCfg);
+      lastSshProfileRef.current = profile;
+      setActiveProfileId(profile.id);
+      showToast(`正在通过 SSH 连接 ${sshCfg.username}@${sshCfg.host} 并扫描 agy...`, 'blue');
+
+      try {
+        const probe = await scanWorkspaceForAgy(
+          SSH_VIRTUAL_BASE_URL,
+          SSH_VIRTUAL_TOKEN,
+          SSH_VIRTUAL_AGENT_ID,
+        );
+        if (!probe.found || !probe.agyBin) {
+          triggerHaptic('error');
+          showToast(`未在 ${sshCfg.host} 检测到 agy，请先安装 agy CLI`, 'danger');
+          return;
+        }
+
+        triggerHaptic('success');
+        const sshCmd = buildSshAcpCommand(
+          probe.agyBin,
+          probe.cwd,
+          permissionModeRef.current === 'bypass',
+          acpLaunchOptionsRef.current,
+        );
+        const ep = `ssh://${sshCfg.username}@${sshCfg.host}:${sshCfg.port}`;
+        setActiveCoderAgentId(SSH_VIRTUAL_AGENT_ID);
+        activeCoderAgentRef.current = SSH_VIRTUAL_AGENT_ID;
+        activeCoderCwdRef.current = probe.cwd;
+        activeAgyBinRef.current = probe.agyBin;
+        lastCoderWsItemRef.current = null;
+        hasEverConnectedRef.current = true;
+        saveStoredJson(LAST_CONN_STORAGE_KEY, {
+          mode: 'ssh',
+          profileId: profile.id,
+        } satisfies StoredLastConnection);
+        setConnectionMode('ssh');
+        connectionModeRef.current = 'ssh';
+        setEndpoint(ep);
+        setConnectionError(null);
+        activeSessionRef.current = null;
+        setActiveSessionId(null);
+
+        clientRef.current.updateConfig({
+          mode: 'ssh',
+          endpoint: ep,
+          sshConfig: sshCfg,
+          sshCommand: sshCmd,
+        });
+        clientRef.current.connect();
+
+        appendTerminal(
+          'sys',
+          `[SSH] 已在 ${sshCfg.host} 检测到 agy ${probe.agyVersion ?? ''} (${probe.agyBin})，正在自动启动 ACP...`,
+        );
+        showToast(`SSH 检测到 agy ${probe.agyVersion ?? ''}，正在加载项目...`, 'emerald');
+
+        fetchAgyModelsViaPty(
+          SSH_VIRTUAL_BASE_URL,
+          SSH_VIRTUAL_TOKEN,
+          SSH_VIRTUAL_AGENT_ID,
+          probe.agyBin,
+        )
+          .then((families) => {
+            if (families.length > 0) syncModelsList(families);
+          })
+          .catch(() => undefined);
+
+        refreshRemoteMcpServers();
+        refreshQuota();
+        refreshPlugins();
+        refreshCustomizations();
+        refreshSchedules();
+        refreshSwarmWorkers();
+
+        scanAntigravityProjects(
+          SSH_VIRTUAL_BASE_URL,
+          SSH_VIRTUAL_TOKEN,
+          SSH_VIRTUAL_AGENT_ID,
+          `ssh-${profile.id}`,
+          probe.agyVersion,
+        )
+          .then(({ projects, dailyTokens: tokensMap }) => {
+            if (Object.keys(tokensMap).length > 0) {
+              setDailyTokens(tokensMap);
+            }
+            if (projects.length > 0) {
+              setWorkspaces(projects);
+              setActiveWorkspaceId(projects[0].id);
+              activeCoderCwdRef.current = projects[0].cwd;
+              if (projects[0].latestConversationId) {
+                activeSessionRef.current = projects[0].latestConversationId;
+                setActiveSessionId(projects[0].latestConversationId);
+                refreshBackgroundTasks(projects[0].latestConversationId);
+                refreshArtifacts(projects[0].latestConversationId);
+                refreshSessionUsage(projects[0].latestConversationId);
+              } else {
+                refreshBackgroundTasks();
+                refreshArtifacts();
+              }
+              showToast(`已加载 ${projects.length} 个项目与每日 Token 统计`, 'emerald');
+              refreshWorkspaceData();
+            } else {
+              const fallbackProj: WorkspaceProject = {
+                id: `agyproj-ssh-${profile.id}`,
+                name: profile.name || sshCfg.host,
+                subtitle: (probe.cwd || '~').replace(/^\/home\/[^/]+/, '~'),
+                cwd: probe.cwd || '/home/' + sshCfg.username,
+                branch: probe.branch || 'main',
+                activeWorkers: 1,
+                status: 'active',
+                icon: 'code',
+                tokensUsed: 0,
+                health: 100,
+                coderAgentId: SSH_VIRTUAL_AGENT_ID,
+                coderBuildStatus: 'running',
+                agyVersion: probe.agyVersion,
+                conversationCount: 0,
+                conversations: [],
+              };
+              setWorkspaces([fallbackProj]);
+              setActiveWorkspaceId(fallbackProj.id);
+              refreshWorkspaceData();
+            }
+          })
+          .catch(() => undefined);
+      } catch (err) {
+        triggerHaptic('error');
+        showToast(`SSH 连接失败：${err instanceof Error ? err.message : String(err)}`, 'danger');
+      }
+    },
+    [
+      appendTerminal,
+      refreshArtifacts,
+      refreshBackgroundTasks,
+      refreshCustomizations,
+      refreshPlugins,
+      refreshQuota,
+      refreshRemoteMcpServers,
+      refreshSchedules,
+      refreshSessionUsage,
+      refreshSwarmWorkers,
+      refreshWorkspaceData,
+      showToast,
+      syncModelsList,
+      triggerHaptic,
+    ],
+  );
+  connectSshProfileRef.current = connectSshProfile;
+
   const connectSavedProfile = useCallback(
     async (id: string) => {
       const profile = savedConnectionsRef.current.find((p) => p.id === id);
       if (!profile) return;
       triggerHaptic('medium');
       setActiveProfileId(profile.id);
+
+      if (profile.type === 'ssh') {
+        await connectSshProfile(profile);
+        return;
+      }
 
       if (profile.type === 'direct' && profile.endpoint) {
         updateConnection(profile.mode || 'websocket', profile.endpoint, profile.token);
