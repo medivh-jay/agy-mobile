@@ -388,11 +388,10 @@ export async function scanWorkspaceForAgy(
 ): Promise<CoderAgyProbeResult> {
   const cdCmd = preferredDir ? `cd '${preferredDir.replace(/'/g, "'\\''")}' 2>/dev/null || true` : '';
   const probeScript = [
-    'export PATH="$HOME/.local/bin:$HOME/bin:/usr/local/bin:$PATH"',
+    'export PATH="$HOME/.local/bin:$HOME/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.bun/bin:$HOME/.npm-global/bin:$HOME/.volta/bin:$HOME/.asdf/shims:$PATH"',
     cdCmd,
     'AGY_BIN=$(command -v agy 2>/dev/null || true)',
-    'if [ -z "$AGY_BIN" ] && [ -x "$HOME/.local/bin/agy" ]; then AGY_BIN="$HOME/.local/bin/agy"; fi',
-    'if [ -z "$AGY_BIN" ] && [ -x "/usr/local/bin/agy" ]; then AGY_BIN="/usr/local/bin/agy"; fi',
+    'if [ -z "$AGY_BIN" ]; then for p in "$HOME/.local/bin/agy" "$HOME/bin/agy" "/opt/homebrew/bin/agy" "/usr/local/bin/agy" "$HOME/.npm-global/bin/agy" "$HOME/.bun/bin/agy" "$HOME/.volta/bin/agy" $HOME/.nvm/versions/node/*/bin/agy; do if [ -x "$p" ]; then AGY_BIN="$p"; break; fi; done; fi',
     'echo "__AGY_BIN__=$AGY_BIN"',
     'if [ -n "$AGY_BIN" ]; then echo "__AGY_VER__=$($AGY_BIN --version 2>/dev/null | head -n1)"; fi',
     'echo "__CWD__=$(pwd)"',

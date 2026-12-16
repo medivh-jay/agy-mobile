@@ -51,6 +51,10 @@ export function getSshEventEmitter(): NativeEventEmitter | null {
   return new NativeEventEmitter(NativeModules.SshNative);
 }
 
+function shellSingleQuote(script: string): string {
+  return `'${script.replace(/'/g, "'\\''")}'`;
+}
+
 export async function runSshCommand(
   cfg: SshConnectionConfig,
   command: string,
@@ -59,7 +63,12 @@ export async function runSshCommand(
   if (!SshNative) {
     throw new Error('当前平台暂不支持内置原生 SSH 模块（请使用 Android 客户端）');
   }
-  const wrapped = `bash -lc ${JSON.stringify(command)}`;
+  const envPrefix =
+    'export PATH="$HOME/.local/bin:$HOME/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.bun/bin:$HOME/.npm-global/bin:$HOME/.volta/bin:$HOME/.cargo/bin:$PATH"; ' +
+    '[ -f "$HOME/.bashrc" ] && . "$HOME/.bashrc" >/dev/null 2>&1 || true; ';
+  const fullScript = `${envPrefix}\n${command}`;
+  const quoted = shellSingleQuote(fullScript);
+  const wrapped = `if command -v bash >/dev/null 2>&1; then bash -lc ${quoted}; else sh -lc ${quoted}; fi`;
   return SshNative.execCommand(
     cfg.host.trim(),
     cfg.port || 22,
@@ -91,7 +100,9 @@ export function buildSshAcpCommand(
     if (clean) extraFlags.push(`--add-dir '${clean.replace(/'/g, "'\\''")}'`);
   }
   const flagStr = extraFlags.length > 0 ? ` ${extraFlags.join(' ')}` : '';
-  return `bash -lc "export PATH=\\"$HOME/.local/bin:$HOME/bin:/usr/local/bin:$PATH\\"; ${cdPrefix}exec '${safeBin}' acp --stdio${flagStr}"`;
+  const inner = `export PATH="$HOME/.local/bin:$HOME/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.bun/bin:$HOME/.npm-global/bin:$HOME/.volta/bin:$PATH"; ${cdPrefix}exec '${safeBin}' acp --stdio${flagStr}`;
+  const quoted = shellSingleQuote(inner);
+  return `if command -v bash >/dev/null 2>&1; then bash -lc ${quoted}; else sh -lc ${quoted}; fi`;
 }
 
 export async function openNativeSshAcpStream(
