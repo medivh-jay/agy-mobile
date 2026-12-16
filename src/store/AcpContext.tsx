@@ -13,6 +13,7 @@ import {
   createRemoteDirectory,
   deleteRemoteConversation,
   discardRemoteGitFile,
+  downloadRemoteFileBase64,
   fetchAgyModelsViaPty,
   fetchAgyQuotaViaPty,
   fetchAntigravityTranscript,
@@ -58,6 +59,7 @@ import {
 import {
   buildSshAcpCommand,
   getActiveSshConfig,
+  saveBase64ToLocalDownloads,
   setActiveSshConfig,
   SSH_VIRTUAL_AGENT_ID,
   SSH_VIRTUAL_BASE_URL,
@@ -343,6 +345,7 @@ interface AcpContextValue {
   applyMcpSettings: () => void;
   runTerminalCommand: (cmd: string) => void;
   readWorkspaceFile: (relPath: string) => Promise<string>;
+  downloadWorkspaceFile: (relPath: string) => Promise<boolean>;
   browseWorkspaceDirectory: (relSubDir?: string) => Promise<WorkspaceFileNode[]>;
   previewWorkspaceFile: (relPath: string) => Promise<FilePreviewResult>;
   createWorkspaceFile: (fileName: string) => void;
@@ -3393,9 +3396,37 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return {
       kind: 'binary',
       sizeBytes: 0,
-      message: '当前仅支持在 Coder PTY 模式下预览远端文件',
+      message: '当前仅支持在 Coder PTY / SSH 模式下预览远端文件',
     };
   }, []);
+
+  const downloadWorkspaceFile = useCallback(
+    async (relPath: string): Promise<boolean> => {
+      if (!isRemoteShell() || !activeCoderAgentRef.current) {
+        showToast('请先连接工作区后再下载文件', 'amber');
+        return false;
+      }
+      const cfg = getExecCfg();
+      try {
+        const res = await downloadRemoteFileBase64(
+          cfg.serverUrl,
+          cfg.sessionToken,
+          activeCoderAgentRef.current,
+          activeCoderCwdRef.current || '/home/coder',
+          relPath,
+        );
+        const savedPath = await saveBase64ToLocalDownloads(res.fileName, res.mimeType, res.base64);
+        triggerHaptic('success');
+        showToast(`已保存到手机：${savedPath}`, 'emerald');
+        return true;
+      } catch (err) {
+        triggerHaptic('error');
+        showToast(err instanceof Error ? `下载失败：${err.message}` : '下载文件失败', 'danger');
+        return false;
+      }
+    },
+    [showToast, triggerHaptic],
+  );
 
   const createWorkspaceFile = useCallback(
     async (fileName: string) => {
@@ -3906,6 +3937,7 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     applyMcpSettings,
     runTerminalCommand,
     readWorkspaceFile,
+    downloadWorkspaceFile,
     browseWorkspaceDirectory,
     previewWorkspaceFile,
     createWorkspaceFile,

@@ -843,6 +843,114 @@ export async function readRemoteFileContent(
   return runCoderPtyCommand(baseUrl, token, agentId, script, 12000);
 }
 
+export interface RemoteFileDownloadResult {
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  base64: string;
+}
+
+export async function downloadRemoteFileBase64(
+  baseUrl: string,
+  token: string,
+  agentId: string,
+  cwd: string,
+  relPath: string,
+): Promise<RemoteFileDownloadResult> {
+  const safeCwd = (cwd || '/home/coder').replace(/'/g, "'\\''");
+  const safeRel = relPath.replace(/^\/+/, '').replace(/'/g, "'\\''");
+  const pyCode = [
+    'import base64, json, mimetypes, os, sys',
+    `target = os.path.join(${JSON.stringify(cwd || '/home/coder')}, ${JSON.stringify(relPath.replace(/^\/+/, ''))})`,
+    'if not os.path.isfile(target):',
+    '  print("__DL_ERR__文件不存在或不是普通文件")',
+    '  sys.exit(0)',
+    'sz = os.path.getsize(target)',
+    'if sz > 15 * 1024 * 1024:',
+    '  print(f"__DL_ERR__文件过大 ({sz // (1024*1024)} MB)，单次下载上限 15 MB")',
+    '  sys.exit(0)',
+    'mime, _ = mimetypes.guess_type(target)',
+    'with open(target, "rb") as f:',
+    '  raw = f.read()',
+    'meta = {"fileName": os.path.basename(target), "mimeType": mime or "application/octet-stream", "sizeBytes": sz}',
+    'print("__DL_META__" + json.dumps(meta, ensure_ascii=False))',
+    'print("__DL_B64_START__")',
+    'print(base64.b64encode(raw).decode("ascii"))',
+    'print("__DL_B64_END__")',
+  ].join('\n');
+
+  const bytes = encodeUtf8(pyCode);
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  let b64Script = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i];
+    const b = i + 1 < bytes.length ? bytes[i + 1] : 0;
+    const c = i + 2 < bytes.length ? bytes[i + 2] : 0;
+    b64Script += chars[a >> 2];
+    b64Script += chars[((a & 3) << 4) | (b >> 4)];
+    b64Script += i + 1 < bytes.length ? chars[((b & 15) << 2) | (c >> 6)] : '=';
+    b64Script += i + 2 < bytes.length ? chars[c & 63] : '=';
+  }
+
+  const raw = await runCoderPtyCommand(
+    baseUrl,
+    token,
+    agentId,
+    `cd '${safeCwd}' 2>/dev/null; echo '${b64Script}' | base64 -d | python3`,
+    30000,
+  );
+
+  const errMatch = raw.match(/__DL_ERR__(.*)/);
+  if (errMatch) {
+    throw new Error(errMatch[1].trim());
+  }
+
+  const metaMatch = raw.match(/__DL_META__(.*)/);
+  const startIdx = raw.indexOf('__DL_B64_START__');
+  const endIdx = raw.indexOf('__DL_B64_END__');
+  if (!metaMatch || startIdx < 0 || endIdx <= startIdx) {
+    // Fallback for hosts without python3: use standard base64 command
+    const fallbackOut = await runCoderPtyCommand(
+      baseUrl,
+      token,
+      agentId,
+      `cd '${safeCwd}' 2>/dev/null; echo "__DL_B64_START__"; (base64 -w0 '${safeRel}' 2>/dev/null || base64 '${safeRel}'); echo ""; echo "__DL_B64_END__"`,
+      30000,
+    );
+    const fbStart = fallbackOut.indexOf('__DL_B64_START__');
+    const fbEnd = fallbackOut.indexOf('__DL_B64_END__');
+    if (fbStart < 0 || fbEnd <= fbStart) {
+      throw new Error('读取远端文件内容失败');
+    }
+    const fbB64 = fallbackOut
+      .slice(fbStart + '__DL_B64_START__'.length, fbEnd)
+      .replace(/[^A-Za-z0-9+/=]/g, '');
+    const fileName = relPath.split('/').pop() || 'download';
+    return {
+      fileName,
+      mimeType: 'application/octet-stream',
+      sizeBytes: Math.floor((fbB64.length * 3) / 4),
+      base64: fbB64,
+    };
+  }
+
+  const meta = JSON.parse(metaMatch[1].trim()) as {
+    fileName: string;
+    mimeType: string;
+    sizeBytes: number;
+  };
+  const base64 = raw
+    .slice(startIdx + '__DL_B64_START__'.length, endIdx)
+    .replace(/[^A-Za-z0-9+/=]/g, '');
+
+  return {
+    fileName: meta.fileName || relPath.split('/').pop() || 'download',
+    mimeType: meta.mimeType || 'application/octet-stream',
+    sizeBytes: meta.sizeBytes || 0,
+    base64,
+  };
+}
+
 export async function fetchRemoteMcpServers(
   baseUrl: string,
   token: string,

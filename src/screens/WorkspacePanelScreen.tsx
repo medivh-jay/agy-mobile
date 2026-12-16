@@ -17,6 +17,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Download,
   Edit3,
   FileCode2,
   FilePlus2,
@@ -67,6 +68,7 @@ export const WorkspacePanelScreen: React.FC = () => {
     activeWorkspace,
     browseWorkspaceDirectory,
     previewWorkspaceFile,
+    downloadWorkspaceFile,
     saveWorkspaceFile,
     createWorkspaceFile,
     commitWorkspaceDiff,
@@ -138,6 +140,17 @@ export const WorkspacePanelScreen: React.FC = () => {
   const [isEditingFile, setIsEditingFile] = useState(false);
   const [editDraft, setEditDraft] = useState('');
   const [savingFile, setSavingFile] = useState(false);
+  const [downloadingFile, setDownloadingFile] = useState(false);
+
+  const handleDownloadFile = async () => {
+    if (!openedFilePath || downloadingFile) return;
+    setDownloadingFile(true);
+    try {
+      await downloadWorkspaceFile(openedFilePath);
+    } finally {
+      setDownloadingFile(false);
+    }
+  };
 
   // Background task log viewer
   const [selectedTask, setSelectedTask] = useState<BackgroundTaskItem | null>(null);
@@ -649,46 +662,70 @@ export const WorkspacePanelScreen: React.FC = () => {
                   autoCorrect={false}
                 />
               ) : (
-                <ScrollView style={styles.codeViewer} contentContainerStyle={styles.codeViewerContent}>
-                  {loadingFile ? (
-                    <View style={styles.centerLoading}>
-                      <ActivityIndicator size="small" color={colors.cyanBright} />
-                      <Text style={styles.emptySub}>正在检测并加载文件预览...</Text>
-                    </View>
-                  ) : filePreview?.kind === 'image' && filePreview.base64 ? (
-                    <View style={styles.imagePreviewWrap}>
-                      <Image
-                        source={{
-                          uri: `data:${filePreview.mimeType || 'image/png'};base64,${filePreview.base64}`,
-                        }}
-                        style={styles.imagePreview}
-                        resizeMode="contain"
-                      />
-                    </View>
-                  ) : filePreview?.kind === 'binary' ? (
-                    <View style={styles.binaryBox}>
-                      <FileWarning size={32} color={colors.amber} />
-                      <Text style={styles.emptyTitle}>不支持预览二进制文件</Text>
-                      <Text style={styles.emptySub}>
-                        {filePreview.message || '该文件为二进制格式，已跳过原始字节展示。'}
-                      </Text>
-                      {filePreview.mimeType ? (
-                        <Text style={styles.binaryMeta}>{filePreview.mimeType}</Text>
-                      ) : null}
-                    </View>
-                  ) : (
-                    <>
-                      {filePreview?.truncated && (
-                        <Text style={styles.truncatedBanner}>仅展示前 100 KB 文本内容</Text>
-                      )}
-                      <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-                        <Text style={styles.codeViewerText} selectable>
-                          {filePreview?.content || '（空文件）'}
+                <>
+                  <ScrollView style={styles.codeViewer} contentContainerStyle={styles.codeViewerContent}>
+                    {loadingFile ? (
+                      <View style={styles.centerLoading}>
+                        <ActivityIndicator size="small" color={colors.cyanBright} />
+                        <Text style={styles.emptySub}>正在检测并加载文件预览...</Text>
+                      </View>
+                    ) : filePreview?.kind === 'image' && filePreview.base64 ? (
+                      <View style={styles.imagePreviewWrap}>
+                        <Image
+                          source={{
+                            uri: `data:${filePreview.mimeType || 'image/png'};base64,${filePreview.base64}`,
+                          }}
+                          style={styles.imagePreview}
+                          resizeMode="contain"
+                        />
+                      </View>
+                    ) : filePreview?.kind === 'binary' ? (
+                      <View style={styles.binaryBox}>
+                        <FileWarning size={32} color={colors.amber} />
+                        <Text style={styles.emptyTitle}>不支持预览二进制文件</Text>
+                        <Text style={styles.emptySub}>
+                          {filePreview.message || '该文件为二进制格式，已跳过原始字节展示。'}
                         </Text>
-                      </ScrollView>
-                    </>
-                  )}
-                </ScrollView>
+                        {filePreview.mimeType ? (
+                          <Text style={styles.binaryMeta}>{filePreview.mimeType}</Text>
+                        ) : null}
+                      </View>
+                    ) : (
+                      <>
+                        {filePreview?.truncated && (
+                          <Text style={styles.truncatedBanner}>仅展示前 100 KB 文本内容</Text>
+                        )}
+                        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                          <Text style={styles.codeViewerText} selectable>
+                            {filePreview?.content || '（空文件）'}
+                          </Text>
+                        </ScrollView>
+                      </>
+                    )}
+                  </ScrollView>
+
+                  <View style={styles.fileDownloadBar}>
+                    <TouchableOpacity
+                      style={[styles.downloadLocalBtn, downloadingFile && { opacity: 0.7 }]}
+                      activeOpacity={0.85}
+                      disabled={downloadingFile}
+                      onPress={handleDownloadFile}
+                    >
+                      {downloadingFile ? (
+                        <ActivityIndicator size="small" color={colors.textInverse} />
+                      ) : (
+                        <Download size={15} color={colors.textInverse} />
+                      )}
+                      <Text style={styles.downloadLocalBtnText}>
+                        {downloadingFile
+                          ? '正在下载到手机...'
+                          : filePreview?.sizeBytes
+                            ? `保存到本地 (${filePreview.sizeBytes >= 1024 * 1024 ? `${(filePreview.sizeBytes / (1024 * 1024)).toFixed(1)} MB` : filePreview.sizeBytes >= 1024 ? `${(filePreview.sizeBytes / 1024).toFixed(1)} KB` : `${filePreview.sizeBytes} B`})`
+                            : '保存到本地'}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                </>
               )}
             </>
           ) : (
@@ -1512,6 +1549,23 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '600',
     marginBottom: 8,
+  },
+  fileDownloadBar: {
+    paddingTop: 2,
+  },
+  downloadLocalBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: colors.cyanPill,
+    borderRadius: radii.md,
+    paddingVertical: 11,
+  },
+  downloadLocalBtnText: {
+    color: colors.textInverse,
+    fontSize: 13,
+    fontWeight: '800',
   },
   fileName: {
     color: colors.textPrimary,

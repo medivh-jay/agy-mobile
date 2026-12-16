@@ -24,6 +24,7 @@ interface SshNativeInterface {
   ): Promise<boolean>;
   writeAcpStream(streamId: string, data: string): Promise<boolean>;
   closeAcpStream(streamId: string): void;
+  saveBase64ToDownloads(fileName: string, mimeType: string | null, base64Data: string): Promise<string>;
 }
 
 const SshNative: SshNativeInterface | undefined = NativeModules.SshNative;
@@ -133,4 +134,15 @@ export async function writeNativeSshAcpStream(streamId: string, data: string): P
 export function closeNativeSshAcpStream(streamId: string): void {
   if (!SshNative) return;
   SshNative.closeAcpStream(streamId);
+}
+
+export async function saveBase64ToLocalDownloads(
+  fileName: string,
+  mimeType: string,
+  base64Data: string,
+): Promise<string> {
+  if (!SshNative?.saveBase64ToDownloads) {
+    throw new Error('当前平台暂不支持直接保存到系统下载目录');
+  }
+  return SshNative.saveBase64ToDownloads(fileName, mimeType || 'application/octet-stream', base64Data);
 }
