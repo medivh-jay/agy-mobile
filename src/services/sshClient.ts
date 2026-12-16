@@ -1,5 +1,6 @@
 import { NativeEventEmitter, NativeModules, Platform } from 'react-native';
 import { AcpLaunchOptions, SshConnectionConfig } from '../types/acp';
+import { buildPersistentAcpShellSnippet } from './acpHostScript';
 
 interface SshNativeInterface {
   execCommand(
@@ -111,21 +112,15 @@ export function buildSshAcpCommand(
   cwd?: string,
   bypassPermissions = false,
   launchOptions?: AcpLaunchOptions,
+  autoApprove = false,
 ): string {
-  const safeBin = agyBin.replace(/'/g, "'\\''");
-  const cdPrefix = cwd ? `cd '${cwd.replace(/'/g, "'\\''")}' 2>/dev/null; ` : '';
-  const extraFlags: string[] = [];
-  if (bypassPermissions) extraFlags.push('--dangerously-skip-permissions');
-  if (launchOptions?.sandbox) extraFlags.push('--sandbox');
-  if (launchOptions?.agent?.trim()) {
-    extraFlags.push(`--agent '${launchOptions.agent.trim().replace(/'/g, "'\\''")}'`);
-  }
-  for (const dir of launchOptions?.extraDirs ?? []) {
-    const clean = dir.trim();
-    if (clean) extraFlags.push(`--add-dir '${clean.replace(/'/g, "'\\''")}'`);
-  }
-  const flagStr = extraFlags.length > 0 ? ` ${extraFlags.join(' ')}` : '';
-  const inner = `export PATH="$HOME/.local/bin:$HOME/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.bun/bin:$HOME/.npm-global/bin:$HOME/.volta/bin:$PATH"; ${cdPrefix}exec '${safeBin}' acp --stdio${flagStr}`;
+  const inner = buildPersistentAcpShellSnippet(
+    agyBin,
+    cwd,
+    bypassPermissions,
+    launchOptions,
+    autoApprove,
+  );
   const quoted = shellSingleQuote(inner);
   return `if command -v bash >/dev/null 2>&1; then bash -lc ${quoted}; else sh -lc ${quoted}; fi`;
 }

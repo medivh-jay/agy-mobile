@@ -1,4 +1,9 @@
 import {
+  ACP_HOST_PYTHON_SCRIPT,
+  ACP_HOST_VERSION,
+  buildPersistentAcpShellSnippet,
+} from './acpHostScript';
+import {
   getActiveSshConfig,
   runSshCommand,
   SSH_VIRTUAL_AGENT_ID,
@@ -234,6 +239,31 @@ export function buildCoderPtyHeaders(baseUrl: string, token: string): Record<str
   };
 }
 
+export async function ensureRemoteAcpHostScript(
+  baseUrl: string,
+  token: string,
+  agentId: string,
+): Promise<void> {
+  const bytes = encodeUtf8(ACP_HOST_PYTHON_SCRIPT);
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  let b64 = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i];
+    const b = i + 1 < bytes.length ? bytes[i + 1] : 0;
+    const c = i + 2 < bytes.length ? bytes[i + 2] : 0;
+    b64 += chars[a >> 2];
+    b64 += chars[((a & 3) << 4) | (b >> 4)];
+    b64 += i + 1 < bytes.length ? chars[((b & 15) << 2) | (c >> 6)] : '=';
+    b64 += i + 2 < bytes.length ? chars[c & 63] : '=';
+  }
+  const script =
+    `mkdir -p "$HOME/.cache/agy-mobile"; ` +
+    `if ! grep -q 'acp host daemon (${ACP_HOST_VERSION})' "$HOME/.cache/agy-mobile/acp_host.py" 2>/dev/null; then ` +
+    `printf '%s' '${b64}' | base64 -d > "$HOME/.cache/agy-mobile/acp_host.py" && chmod +x "$HOME/.cache/agy-mobile/acp_host.py"; ` +
+    `fi; echo "__HOST_OK__"`;
+  await runCoderPtyCommand(baseUrl, token, agentId, script, 12000);
+}
+
 export function buildCoderAcpPtyUrl(
   baseUrl: string,
   agentId: string,
@@ -241,21 +271,17 @@ export function buildCoderAcpPtyUrl(
   cwd?: string,
   bypassPermissions = false,
   launchOptions?: AcpLaunchOptions,
+  autoApprove = false,
 ): string {
-  const safeBin = agyBin.replace(/'/g, "'\\''");
-  const cdPrefix = cwd ? `cd '${cwd.replace(/'/g, "'\\''")}' 2>/dev/null; ` : '';
-  const extraFlags: string[] = [];
-  if (bypassPermissions) extraFlags.push('--dangerously-skip-permissions');
-  if (launchOptions?.sandbox) extraFlags.push('--sandbox');
-  if (launchOptions?.agent?.trim()) {
-    extraFlags.push(`--agent '${launchOptions.agent.trim().replace(/'/g, "'\\''")}'`);
-  }
-  for (const dir of launchOptions?.extraDirs ?? []) {
-    const clean = dir.trim();
-    if (clean) extraFlags.push(`--add-dir '${clean.replace(/'/g, "'\\''")}'`);
-  }
-  const flagStr = extraFlags.length > 0 ? ` ${extraFlags.join(' ')}` : '';
-  const cmd = `bash -lc "stty -echo raw 2>/dev/null; ${cdPrefix}exec '${safeBin}' acp --stdio${flagStr}"`;
+  const snippet = buildPersistentAcpShellSnippet(
+    agyBin,
+    cwd,
+    bypassPermissions,
+    launchOptions,
+    autoApprove,
+  );
+  const inner = `stty -echo raw 2>/dev/null; ${snippet}`;
+  const cmd = `bash -lc '${inner.replace(/'/g, "'\\''")}'`;
   const reconnect = generateUuidV4();
   const query = `reconnect=${encodeURIComponent(reconnect)}&width=240&height=40&command=${encodeURIComponent(cmd)}`;
   return toCoderWsUrl(baseUrl, `/api/v2/workspaceagents/${encodeURIComponent(agentId)}/pty?${query}`);

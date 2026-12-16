@@ -14,6 +14,7 @@ import {
   createRemoteDirectory,
   deleteRemoteConversation,
   discardRemoteGitFile,
+  ensureRemoteAcpHostScript,
   fetchAgyModelsViaPty,
   fetchAgyQuotaViaPty,
   fetchAntigravityTranscript,
@@ -1686,7 +1687,10 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return;
         }
 
-        // Auto-start agy acp --stdio over Coder PTY WebSocket!
+        // Ensure persistent background ACP host daemon script is installed on remote
+        await ensureRemoteAcpHostScript(cfg.serverUrl, cfg.sessionToken, wsItem.agentId).catch(() => undefined);
+
+        // Auto-start (or re-attach to) persistent agy acp --stdio over Coder PTY WebSocket!
         triggerHaptic('success');
         const ptyUrl = buildCoderAcpPtyUrl(
           cfg.serverUrl,
@@ -1695,6 +1699,7 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           probe.cwd,
           permissionModeRef.current === 'bypass',
           acpLaunchOptionsRef.current,
+          permissionModeRef.current === 'auto' || permissionModeRef.current === 'bypass',
         );
         setActiveWorkspaceId(`coder-${wsItem.id}`);
         setActiveCoderAgentId(wsItem.agentId);
@@ -2362,7 +2367,6 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               : { outcome: 'cancelled' },
           });
           appendTerminal('sys', `[${permissionModeRef.current.toUpperCase()}] 已自动放行权限：${toolName}`);
-          showToast(`已自动放行：${toolName}`, 'emerald');
           return;
         }
 
@@ -3651,12 +3655,20 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return;
         }
 
+        // Ensure persistent background ACP host daemon script is installed on remote SSH host
+        await ensureRemoteAcpHostScript(
+          SSH_VIRTUAL_BASE_URL,
+          SSH_VIRTUAL_TOKEN,
+          SSH_VIRTUAL_AGENT_ID,
+        ).catch(() => undefined);
+
         triggerHaptic('success');
         const sshCmd = buildSshAcpCommand(
           probe.agyBin,
           probe.cwd,
           permissionModeRef.current === 'bypass',
           acpLaunchOptionsRef.current,
+          permissionModeRef.current === 'auto' || permissionModeRef.current === 'bypass',
         );
         const ep = `ssh://${sshCfg.username}@${sshCfg.host}:${sshCfg.port}`;
         setActiveCoderAgentId(SSH_VIRTUAL_AGENT_ID);
