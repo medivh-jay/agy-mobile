@@ -261,6 +261,19 @@ export function buildCoderAcpPtyUrl(
   return toCoderWsUrl(baseUrl, `/api/v2/workspaceagents/${encodeURIComponent(agentId)}/pty?${query}`);
 }
 
+export function buildCoderFileDownloadPtyUrl(
+  baseUrl: string,
+  agentId: string,
+  absPath: string,
+): string {
+  const safePath = absPath.replace(/'/g, "'\\''");
+  const inner = `stty -echo raw 2>/dev/null; printf '__DL_S__'; (base64 -w0 '${safePath}' 2>/dev/null || base64 '${safePath}'); printf '__DL_E__'`;
+  const cmd = `sh -c '${inner.replace(/'/g, "'\\''")}'`;
+  const reconnect = generateUuidV4();
+  const query = `reconnect=${encodeURIComponent(reconnect)}&width=240&height=40&command=${encodeURIComponent(cmd)}`;
+  return toCoderWsUrl(baseUrl, `/api/v2/workspaceagents/${encodeURIComponent(agentId)}/pty?${query}`);
+}
+
 export function runCoderPtyCommand(
   baseUrl: string,
   token: string,

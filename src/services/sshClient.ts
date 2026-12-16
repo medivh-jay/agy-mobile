@@ -38,6 +38,14 @@ interface SshNativeInterface {
     mimeType: string | null,
   ): Promise<string>;
   beginLocalDownload(downloadId: string, fileName: string, mimeType: string | null): Promise<string>;
+  downloadCoderPtyToDownloads(
+    downloadId: string,
+    wsUrl: string,
+    sessionToken: string,
+    fileName: string,
+    mimeType: string | null,
+    totalBytes: number,
+  ): Promise<string>;
   appendLocalDownloadBase64(downloadId: string, base64Chunk: string): Promise<number>;
   finishLocalDownload(downloadId: string): Promise<string>;
   abortLocalDownload(downloadId: string): void;
@@ -212,6 +220,48 @@ export async function beginNativeLocalDownload(
     throw new Error('当前平台暂不支持流式保存到本地');
   }
   return SshNative.beginLocalDownload(downloadId, fileName, mimeType || 'application/octet-stream');
+}
+
+export async function downloadCoderPtyFileToDownloads(
+  wsUrl: string,
+  sessionToken: string,
+  fileName: string,
+  mimeType: string,
+  totalBytes: number,
+  onProgress?: (percent: number, bytesWritten: number, totalBytes: number) => void,
+): Promise<string> {
+  if (!SshNative?.downloadCoderPtyToDownloads) {
+    throw new Error('当前平台暂不支持 Coder 原生流式下载');
+  }
+  const downloadId = `coderdl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const emitter = getSshEventEmitter();
+  const sub =
+    emitter && onProgress
+      ? emitter.addListener('fileDownloadProgress', (rawEv: unknown) => {
+          const ev = rawEv as {
+            downloadId?: string;
+            bytesWritten?: number;
+            totalBytes?: number;
+            percent?: number;
+          };
+          if (ev.downloadId === downloadId) {
+            onProgress(ev.percent ?? -1, ev.bytesWritten ?? 0, ev.totalBytes ?? -1);
+          }
+        })
+      : null;
+
+  try {
+    return await SshNative.downloadCoderPtyToDownloads(
+      downloadId,
+      wsUrl,
+      sessionToken,
+      fileName,
+      mimeType || 'application/octet-stream',
+      totalBytes > 0 ? totalBytes : -1,
+    );
+  } finally {
+    sub?.remove();
+  }
 }
 
 export async function appendNativeLocalDownloadBase64(

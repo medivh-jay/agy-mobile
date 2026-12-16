@@ -6,6 +6,7 @@ import { AgyAcpClient } from '../services/acpClient';
 import {
   addRemoteMcpServer,
   buildCoderAcpPtyUrl,
+  buildCoderFileDownloadPtyUrl,
   buildCoderPtyHeaders,
   checkoutRemoteGitBranch,
   compactRemoteConversation,
@@ -62,6 +63,7 @@ import {
   appendNativeLocalDownloadBase64,
   beginNativeLocalDownload,
   buildSshAcpCommand,
+  downloadCoderPtyFileToDownloads,
   downloadSftpFileToDownloads,
   finishNativeLocalDownload,
   getActiveSshConfig,
@@ -3444,7 +3446,7 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return true;
         }
 
-        // 2) Coder PTY mode: unlimited chunked streaming (512 KB chunks → native MediaStore OutputStream)
+        // 2) Coder PTY mode: single native OkHttp WebSocket stream straight to MediaStore.Downloads
         const stat = await statRemoteFile(
           cfg.serverUrl,
           cfg.sessionToken,
@@ -3452,43 +3454,25 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           cwd,
           cleanRel,
         );
-        const downloadId = `coder-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-        await beginNativeLocalDownload(
-          downloadId,
+        const wsUrl = buildCoderFileDownloadPtyUrl(
+          cfg.serverUrl,
+          activeCoderAgentRef.current,
+          stat.absPath,
+        );
+        const savedPath = await downloadCoderPtyFileToDownloads(
+          wsUrl,
+          cfg.sessionToken,
           stat.fileName || fallbackName,
           stat.mimeType || 'application/octet-stream',
+          stat.sizeBytes,
+          (pct) => {
+            if (pct >= 0) onProgress?.(pct);
+          },
         );
-
-        try {
-          const CHUNK_SIZE = 512 * 1024; // 512 KB per chunk
-          let offset = 0;
-          while (true) {
-            const { base64, eof } = await readRemoteFileChunkBase64(
-              cfg.serverUrl,
-              cfg.sessionToken,
-              activeCoderAgentRef.current,
-              stat.absPath,
-              offset,
-              CHUNK_SIZE,
-            );
-            if (base64.length > 0) {
-              const written = await appendNativeLocalDownloadBase64(downloadId, base64);
-              offset += written;
-              if (stat.sizeBytes > 0) {
-                onProgress?.(Math.min(99, Math.round((offset * 100) / stat.sizeBytes)));
-              }
-            }
-            if (eof) break;
-          }
-          const savedPath = await finishNativeLocalDownload(downloadId);
-          onProgress?.(100);
-          triggerHaptic('success');
-          showToast(`已保存到手机：${savedPath}`, 'emerald');
-          return true;
-        } catch (chunkErr) {
-          abortNativeLocalDownload(downloadId);
-          throw chunkErr;
-        }
+        onProgress?.(100);
+        triggerHaptic('success');
+        showToast(`已保存到手机：${savedPath}`, 'emerald');
+        return true;
       } catch (err) {
         triggerHaptic('error');
         showToast(err instanceof Error ? `下载失败：${err.message}` : '下载文件失败', 'danger');
