@@ -216,6 +216,20 @@ export interface AcpLaunchOptions {
   agent: string;
 }
 
+export interface SavedConnectionProfile {
+  id: string;
+  name: string;
+  type: 'coder' | 'direct';
+  coderServerUrl?: string;
+  coderSessionToken?: string;
+  coderWorkspaceId?: string;
+  coderWorkspaceName?: string;
+  mode?: ConnectionMode;
+  endpoint?: string;
+  token?: string;
+  updatedAt: string;
+}
+
 export interface QuotaBucket {
   id: string;
   name: string;

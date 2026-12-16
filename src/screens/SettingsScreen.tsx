@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Cloud,
   Cpu,
+  Edit3,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -15,13 +16,15 @@ import {
   ShieldCheck,
   Smartphone,
   Terminal,
+  Trash2,
   Type,
   Wrench,
   X,
 } from 'lucide-react-native';
+import { loginCoderWithPassword, normalizeCoderBaseUrl } from '../services/coderClient';
 import { useAcp } from '../store/AcpContext';
 import { colors, monoFont, radii, spacing } from '../theme/tokens';
-import { ChatFontScale, ConnectionMode, PermissionMode } from '../types/acp';
+import { ChatFontScale, ConnectionMode, PermissionMode, SavedConnectionProfile } from '../types/acp';
 
 const MODES: { key: ConnectionMode; label: string }[] = [
   { key: 'websocket', label: 'WebSocket' },
@@ -55,7 +58,13 @@ export const SettingsScreen: React.FC = () => {
     updateAcpLaunchOptions,
     runAgyMaintenance,
     updateConnection,
+    savedConnections,
+    activeProfileId,
+    saveConnectionProfile,
+    deleteConnectionProfile,
+    connectSavedProfile,
     reconnect,
+    showToast,
     protocolLogs,
     connectionError,
     serverInfo,
@@ -72,6 +81,102 @@ export const SettingsScreen: React.FC = () => {
   );
   const [draftEndpoint, setDraftEndpoint] = useState(endpoint);
   const [draftToken, setDraftToken] = useState('');
+  const [showConnForm, setShowConnForm] = useState(false);
+  const [editingProfileId, setEditingProfileId] = useState<string | null>(null);
+  const [formType, setFormType] = useState<'coder' | 'direct'>('coder');
+  const [formName, setFormName] = useState('');
+  const [formCoderUrl, setFormCoderUrl] = useState('');
+  const [formCoderToken, setFormCoderToken] = useState('');
+  const [formCoderEmail, setFormCoderEmail] = useState('');
+  const [formCoderPassword, setFormCoderPassword] = useState('');
+  const [formSaving, setFormSaving] = useState(false);
+
+  const openNewConnForm = () => {
+    setEditingProfileId(null);
+    setFormType('coder');
+    setFormName('');
+    setFormCoderUrl('');
+    setFormCoderToken('');
+    setFormCoderEmail('');
+    setFormCoderPassword('');
+    setDraftMode('websocket');
+    setDraftEndpoint('ws://127.0.0.1:4242/acp');
+    setDraftToken('');
+    setShowConnForm(true);
+  };
+
+  const openEditConnForm = (p: SavedConnectionProfile) => {
+    setEditingProfileId(p.id);
+    setFormType(p.type);
+    setFormName(p.name);
+    if (p.type === 'coder') {
+      setFormCoderUrl(p.coderServerUrl || '');
+      setFormCoderToken(p.coderSessionToken || '');
+      setFormCoderEmail('');
+      setFormCoderPassword('');
+    } else {
+      setDraftMode(p.mode || 'websocket');
+      setDraftEndpoint(p.endpoint || '');
+      setDraftToken(p.token || '');
+    }
+    setShowConnForm(true);
+  };
+
+  const handleSaveProfile = async (connectAfter: boolean) => {
+    setFormSaving(true);
+    try {
+      if (formType === 'coder') {
+        const url = normalizeCoderBaseUrl(formCoderUrl);
+        if (!url) {
+          showToast('请填写 Coder 服务器地址', 'amber');
+          return;
+        }
+        let token = formCoderToken.trim();
+        if (!token && formCoderEmail.trim() && formCoderPassword) {
+          token = await loginCoderWithPassword(url, formCoderEmail.trim(), formCoderPassword);
+        }
+        if (!token) {
+          showToast('请填写 Session Token 或使用邮箱密码登录', 'amber');
+          return;
+        }
+        const saved = await saveConnectionProfile({
+          id: editingProfileId ?? undefined,
+          name: formName.trim() || url.replace(/^https?:\/\//, ''),
+          type: 'coder',
+          coderServerUrl: url,
+          coderSessionToken: token,
+        });
+        setShowConnForm(false);
+        showToast(`已保存连接：${saved.name}`, 'emerald');
+        if (connectAfter) {
+          await connectSavedProfile(saved.id);
+        }
+      } else {
+        const ep = draftEndpoint.trim();
+        if (!ep) {
+          showToast('请填写 ACP 服务端地址', 'amber');
+          return;
+        }
+        const saved = await saveConnectionProfile({
+          id: editingProfileId ?? undefined,
+          name: formName.trim() || `${draftMode.toUpperCase()} · ${ep.replace(/^wss?:\/\//, '').slice(0, 20)}`,
+          type: 'direct',
+          mode: draftMode,
+          endpoint: ep,
+          token: draftToken.trim() || undefined,
+        });
+        setShowConnForm(false);
+        showToast(`已保存连接：${saved.name}`, 'emerald');
+        if (connectAfter) {
+          await connectSavedProfile(saved.id);
+        }
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '保存连接失败', 'danger');
+    } finally {
+      setFormSaving(false);
+    }
+  };
   const [draftAgent, setDraftAgent] = useState(acpLaunchOptions.agent);
   const [draftExtraDir, setDraftExtraDir] = useState('');
   const [opsOutput, setOpsOutput] = useState('');
@@ -87,24 +192,251 @@ export const SettingsScreen: React.FC = () => {
     }
   };
 
-  // Sub-page 1: Connection Settings (Coder Plugin + Direct WebSocket/SSH/LAN)
+  // Sub-page 1: Connection Settings (Multi-Connection Manager + Coder Plugin + Direct WS/SSH/LAN)
   if (subPage === 'connection') {
     return (
       <ScrollView style={styles.root} contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
         <TouchableOpacity style={styles.backBar} activeOpacity={0.75} onPress={() => setSubPage('root')}>
           <ChevronLeft size={18} color={colors.cyanBright} />
           <Text style={styles.backText}>返回设置</Text>
-          <Text style={styles.subPageTitle}>连接配置</Text>
+          <Text style={styles.subPageTitle}>连接配置 ({savedConnections.length})</Text>
         </TouchableOpacity>
 
-        {/* Coder Workspace Connector Plugin */}
+        {/* Saved Connections List */}
+        <View style={styles.card}>
+          <View style={styles.savedHeader}>
+            <View style={styles.cardHeader}>
+              <Server size={15} color={colors.cyanBright} />
+              <Text style={styles.cardTitle}>已保存的连接 ({savedConnections.length})</Text>
+            </View>
+            <TouchableOpacity
+              style={styles.addConnBtn}
+              activeOpacity={0.85}
+              onPress={() => (showConnForm ? setShowConnForm(false) : openNewConnForm())}
+            >
+              {showConnForm ? (
+                <X size={13} color={colors.textInverse} />
+              ) : (
+                <Plus size={13} color={colors.textInverse} />
+              )}
+              <Text style={styles.addConnBtnText}>{showConnForm ? '收起' : '新增连接'}</Text>
+            </TouchableOpacity>
+          </View>
+
+          {savedConnections.length === 0 ? (
+            <Text style={styles.subText}>暂无已保存连接，点击右上角「新增连接」可添加多个 Coder 或直连配置。</Text>
+          ) : (
+            <View style={styles.savedList}>
+              {savedConnections.map((prof) => {
+                const isActive = activeProfileId === prof.id;
+                return (
+                  <View key={prof.id} style={[styles.savedRow, isActive && styles.savedRowActive]}>
+                    <TouchableOpacity
+                      style={styles.savedRowMain}
+                      activeOpacity={0.8}
+                      onPress={() => connectSavedProfile(prof.id)}
+                    >
+                      <View
+                        style={[
+                          styles.rowIcon,
+                          { backgroundColor: prof.type === 'coder' ? colors.blueDim : colors.emeraldDim },
+                        ]}
+                      >
+                        {prof.type === 'coder' ? (
+                          <Cloud size={15} color={colors.cyanBright} />
+                        ) : (
+                          <Server size={15} color={colors.emeraldGlow} />
+                        )}
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <View style={styles.pluginTitleRow}>
+                          <Text style={styles.rowTitle} numberOfLines={1}>
+                            {prof.name}
+                          </Text>
+                          {isActive && (
+                            <View style={[styles.pluginBadge, styles.badgeOn]}>
+                              <Text style={[styles.pluginBadgeText, { color: colors.emeraldGlow }]}>当前</Text>
+                            </View>
+                          )}
+                        </View>
+                        <Text style={styles.rowSub} numberOfLines={1}>
+                          {prof.type === 'coder'
+                            ? `${prof.coderServerUrl || ''}${prof.coderWorkspaceName ? ` · ${prof.coderWorkspaceName}` : ''}`
+                            : `${(prof.mode || 'websocket').toUpperCase()} · ${prof.endpoint || ''}`}
+                        </Text>
+                      </View>
+                    </TouchableOpacity>
+
+                    <View style={styles.savedActions}>
+                      <TouchableOpacity
+                        style={styles.savedIconBtn}
+                        onPress={() => openEditConnForm(prof)}
+                      >
+                        <Edit3 size={13} color={colors.textSecondary} />
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={styles.savedIconBtn}
+                        onPress={() => deleteConnectionProfile(prof.id)}
+                      >
+                        <Trash2 size={13} color={colors.coral} />
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                );
+              })}
+            </View>
+          )}
+        </View>
+
+        {/* Add / Edit Connection Profile Form */}
+        {showConnForm && (
+          <View style={[styles.card, { borderColor: colors.borderCyan }]}>
+            <Text style={styles.cardTitle}>
+              {editingProfileId ? '编辑连接配置' : '新增连接配置'}
+            </Text>
+
+            <View style={styles.modeGrid}>
+              {(
+                [
+                  { key: 'coder', label: 'Coder 服务器' },
+                  { key: 'direct', label: '直连桥接 (WS/SSH/LAN)' },
+                ] as const
+              ).map((t) => {
+                const active = formType === t.key;
+                return (
+                  <TouchableOpacity
+                    key={t.key}
+                    style={[styles.modePill, active && styles.modePillActive]}
+                    onPress={() => setFormType(t.key)}
+                  >
+                    <Text style={[styles.modeText, active && styles.modeTextActive]}>{t.label}</Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            <Text style={styles.label}>连接名称</Text>
+            <TextInput
+              style={styles.input}
+              value={formName}
+              onChangeText={setFormName}
+              placeholder={formType === 'coder' ? '例如：公司 Coder / 测试机' : '例如：本机桥接 / 局域网'}
+              placeholderTextColor={colors.textMuted}
+            />
+
+            {formType === 'coder' ? (
+              <>
+                <Text style={styles.label}>Coder 服务器地址</Text>
+                <TextInput
+                  style={styles.input}
+                  value={formCoderUrl}
+                  onChangeText={setFormCoderUrl}
+                  placeholder="https://coder.example.com"
+                  placeholderTextColor={colors.textMuted}
+                  autoCapitalize="none"
+                />
+
+                <Text style={styles.label}>Session Token（或留空用下方邮箱密码登录）</Text>
+                <TextInput
+                  style={styles.input}
+                  value={formCoderToken}
+                  onChangeText={setFormCoderToken}
+                  placeholder="粘贴 Coder Session Token"
+                  placeholderTextColor={colors.textMuted}
+                  secureTextEntry
+                  autoCapitalize="none"
+                />
+
+                {!formCoderToken.trim() && (
+                  <>
+                    <Text style={styles.label}>或使用邮箱密码登录获取 Token</Text>
+                    <TextInput
+                      style={styles.input}
+                      value={formCoderEmail}
+                      onChangeText={setFormCoderEmail}
+                      placeholder="user@example.com"
+                      placeholderTextColor={colors.textMuted}
+                      autoCapitalize="none"
+                    />
+                    <TextInput
+                      style={styles.input}
+                      value={formCoderPassword}
+                      onChangeText={setFormCoderPassword}
+                      placeholder="密码"
+                      placeholderTextColor={colors.textMuted}
+                      secureTextEntry
+                      autoCapitalize="none"
+                    />
+                  </>
+                )}
+              </>
+            ) : (
+              <>
+                <View style={styles.modeGrid}>
+                  {MODES.map((m) => {
+                    const active = draftMode === m.key;
+                    return (
+                      <TouchableOpacity
+                        key={m.key}
+                        style={[styles.modePill, active && styles.modePillActive]}
+                        onPress={() => setDraftMode(m.key)}
+                      >
+                        <Text style={[styles.modeText, active && styles.modeTextActive]}>{m.label}</Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+
+                <Text style={styles.label}>ACP 服务端地址（JSON-RPC 2.0 / SSE）</Text>
+                <TextInput
+                  style={styles.input}
+                  value={draftEndpoint}
+                  onChangeText={setDraftEndpoint}
+                  placeholder="ws://127.0.0.1:4242/acp"
+                  placeholderTextColor={colors.textMuted}
+                  autoCapitalize="none"
+                />
+
+                <Text style={styles.label}>鉴权令牌（可选）</Text>
+                <TextInput
+                  style={styles.input}
+                  value={draftToken}
+                  onChangeText={setDraftToken}
+                  placeholder="agy_live_••••••••"
+                  placeholderTextColor={colors.textMuted}
+                  secureTextEntry
+                  autoCapitalize="none"
+                />
+              </>
+            )}
+
+            <View style={styles.btnRow}>
+              <TouchableOpacity
+                style={styles.secondaryBtn}
+                disabled={formSaving}
+                onPress={() => handleSaveProfile(false)}
+              >
+                <Text style={styles.secondaryBtnText}>仅保存</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.primaryBtn}
+                disabled={formSaving}
+                onPress={() => handleSaveProfile(true)}
+              >
+                <Text style={styles.primaryBtnText}>{formSaving ? '处理中...' : '保存并连接'}</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        )}
+
+        {/* Current Coder Workspace Connector Sheet Shortcut */}
         <TouchableOpacity style={styles.pluginCard} activeOpacity={0.82} onPress={openCoderSheet}>
           <View style={styles.pluginIcon}>
             <Cloud size={18} color={colors.cyanBright} />
           </View>
           <View style={{ flex: 1 }}>
             <View style={styles.pluginTitleRow}>
-              <Text style={styles.cardTitle}>Coder Workspace 连接器</Text>
+              <Text style={styles.cardTitle}>当前 Coder Workspaces 管理</Text>
               <View style={[styles.pluginBadge, coderConfig.enabled ? styles.badgeOn : styles.badgeOff]}>
                 <Text
                   style={[
@@ -119,93 +451,39 @@ export const SettingsScreen: React.FC = () => {
             <Text style={styles.subText} numberOfLines={1}>
               {coderConfig.enabled && coderConfig.serverUrl
                 ? `${coderConfig.serverUrl} · ${coderWorkspaces.length} 个 Workspace`
-                : '配置 Coder 地址与 Token，自动扫描 agy 并一键启动 ACP'}
+                : '打开查看/唤醒当前 Coder 服务器下的所有 Workspace'}
             </Text>
           </View>
           <ChevronRight size={18} color={colors.textMuted} />
         </TouchableOpacity>
 
-        {/* Manual WebSocket / SSH Tunnel / LAN Bridge */}
-        <View style={styles.card}>
-          <View style={styles.cardHeader}>
-            <Server size={16} color={colors.cyanBright} />
-            <Text style={styles.cardTitle}>直连 agy acp 桥接服务</Text>
+        {/* Connection Diagnostics & ACP Auth */}
+        {(connectionError || serverInfo || authRequired) && (
+          <View style={styles.card}>
+            {connectionError && <Text style={styles.errorText}>{connectionError}</Text>}
+            {serverInfo && (
+              <Text style={styles.serverMeta}>
+                已识别服务端：{serverInfo.name} v{serverInfo.version}（ACP v{serverInfo.protocolVersion}）
+              </Text>
+            )}
+            {authRequired && serverInfo && serverInfo.authMethods.length > 0 && (
+              <View style={styles.authBox}>
+                <Text style={styles.label}>需要 ACP 认证</Text>
+                {serverInfo.authMethods.map((m) => (
+                  <TouchableOpacity
+                    key={m.id}
+                    style={styles.authBtn}
+                    onPress={() => authenticateAcp(m.id)}
+                  >
+                    <Text style={styles.authBtnText}>
+                      {m.name} ({m.id})
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            )}
           </View>
-
-          <View style={styles.modeGrid}>
-            {MODES.map((m) => {
-              const active = draftMode === m.key;
-              return (
-                <TouchableOpacity
-                  key={m.key}
-                  style={[styles.modePill, active && styles.modePillActive]}
-                  onPress={() => setDraftMode(m.key)}
-                >
-                  <Text style={[styles.modeText, active && styles.modeTextActive]}>{m.label}</Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-
-          <Text style={styles.label}>ACP 服务端地址（JSON-RPC 2.0 / SSE）</Text>
-          <TextInput
-            style={styles.input}
-            value={draftEndpoint}
-            onChangeText={setDraftEndpoint}
-            placeholder="ws://127.0.0.1:4242/acp"
-            placeholderTextColor={colors.textMuted}
-            autoCapitalize="none"
-          />
-
-          <Text style={styles.label}>鉴权令牌（可选）</Text>
-          <TextInput
-            style={styles.input}
-            value={draftToken}
-            onChangeText={setDraftToken}
-            placeholder="agy_live_••••••••"
-            placeholderTextColor={colors.textMuted}
-            secureTextEntry
-            autoCapitalize="none"
-          />
-
-          <View style={styles.btnRow}>
-            <TouchableOpacity
-              style={styles.primaryBtn}
-              activeOpacity={0.85}
-              onPress={() => updateConnection(draftMode, draftEndpoint, draftToken || undefined)}
-            >
-              <Text style={styles.primaryBtnText}>立即连接</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity style={styles.secondaryBtn} activeOpacity={0.8} onPress={reconnect}>
-              <RefreshCw size={14} color={colors.textPrimary} />
-              <Text style={styles.secondaryBtnText}>重新连接</Text>
-            </TouchableOpacity>
-          </View>
-
-          {connectionError && <Text style={styles.errorText}>{connectionError}</Text>}
-          {serverInfo && (
-            <Text style={styles.serverMeta}>
-              已识别服务端：{serverInfo.name} v{serverInfo.version}（ACP v{serverInfo.protocolVersion}）
-            </Text>
-          )}
-          {authRequired && serverInfo && serverInfo.authMethods.length > 0 && (
-            <View style={styles.authBox}>
-              <Text style={styles.label}>需要 ACP 认证</Text>
-              {serverInfo.authMethods.map((m) => (
-                <TouchableOpacity
-                  key={m.id}
-                  style={styles.authBtn}
-                  onPress={() => authenticateAcp(m.id)}
-                >
-                  <Text style={styles.authBtnText}>
-                    {m.name} ({m.id})
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-          )}
-        </View>
+        )}
       </ScrollView>
     );
   }
@@ -474,7 +752,7 @@ export const SettingsScreen: React.FC = () => {
           <View style={{ flex: 1 }}>
             <Text style={styles.rowTitle}>连接配置</Text>
             <Text style={styles.rowSub} numberOfLines={1}>
-              {connSummary}（切后台自动探活重连）
+              {connSummary} · 已保存 {savedConnections.length} 个连接
             </Text>
           </View>
           <View
@@ -872,6 +1150,64 @@ const styles = StyleSheet.create({
     color: 'rgba(148, 163, 184, 0.55)',
     fontFamily: monoFont,
     fontSize: 10,
+  },
+  savedHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  addConnBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: colors.cyanPill,
+    borderRadius: radii.pill,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+  addConnBtnText: {
+    color: colors.textInverse,
+    fontSize: 11,
+    fontWeight: '800',
+  },
+  savedList: {
+    gap: 8,
+  },
+  savedRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.bgElevated,
+    borderRadius: radii.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingLeft: 10,
+    paddingRight: 6,
+    paddingVertical: 9,
+    gap: 6,
+  },
+  savedRowActive: {
+    borderColor: colors.cyanBright,
+    backgroundColor: '#152538',
+  },
+  savedRowMain: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 9,
+  },
+  savedActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  savedIconBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 7,
+    backgroundColor: colors.card,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   card: {
     backgroundColor: colors.card,

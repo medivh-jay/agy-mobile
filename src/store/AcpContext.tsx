@@ -89,6 +89,7 @@ import {
   PromptAttachment,
   ProtocolLogEntry,
   QuotaGroup,
+  SavedConnectionProfile,
   ScheduleItem,
   SessionTokenUsage,
   StreamEvent,
@@ -116,6 +117,7 @@ const SHOW_THINKING_STORAGE_KEY = 'agy_show_thinking_v1';
 const LAUNCH_OPTS_STORAGE_KEY = 'agy_launch_opts_v1';
 const MODEL_PREF_STORAGE_KEY = 'agy_model_pref_v1';
 const CHAT_FONT_SCALE_STORAGE_KEY = 'agy_chat_font_scale_v1';
+const SAVED_CONNECTIONS_STORAGE_KEY = 'agy_saved_connections_v1';
 
 interface StoredModelPreference {
   familyId: string;
@@ -238,6 +240,13 @@ interface AcpContextValue {
   applyModelAndEffort: (familyId: string, effort: ThinkingEffort) => Promise<void>;
   setHapticsEnabled: (v: boolean) => void;
   updateConnection: (mode: ConnectionMode, endpoint: string, token?: string) => void;
+  savedConnections: SavedConnectionProfile[];
+  activeProfileId: string | null;
+  saveConnectionProfile: (
+    profile: Omit<SavedConnectionProfile, 'id' | 'updatedAt'> & { id?: string },
+  ) => Promise<SavedConnectionProfile>;
+  deleteConnectionProfile: (id: string) => Promise<void>;
+  connectSavedProfile: (id: string) => Promise<void>;
   reconnect: () => void;
   authenticateAcp: (methodId: string) => Promise<void>;
   refreshWorkspaceData: () => Promise<void>;
@@ -408,6 +417,10 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Connection & settings
   const [connectionMode, setConnectionMode] = useState<ConnectionMode>('websocket');
   const [endpoint, setEndpoint] = useState('ws://127.0.0.1:4242/acp');
+  const [savedConnections, setSavedConnections] = useState<SavedConnectionProfile[]>([]);
+  const savedConnectionsRef = useRef<SavedConnectionProfile[]>([]);
+  savedConnectionsRef.current = savedConnections;
+  const [activeProfileId, setActiveProfileId] = useState<string | null>(null);
   const [activeModelFamilyId, setActiveModelFamilyId] = useState('');
   const [thinkingEffort, setThinkingEffort] = useState<ThinkingEffort>('high');
   const thinkingEffortRef = useRef<ThinkingEffort>('high');
@@ -536,6 +549,44 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       },
     ]);
   }, []);
+
+  const persistConnections = useCallback((next: SavedConnectionProfile[]) => {
+    savedConnectionsRef.current = next;
+    setSavedConnections(next);
+    saveStoredJson(SAVED_CONNECTIONS_STORAGE_KEY, next);
+  }, []);
+
+  const saveConnectionProfile = useCallback(
+    async (
+      input: Omit<SavedConnectionProfile, 'id' | 'updatedAt'> & { id?: string },
+    ): Promise<SavedConnectionProfile> => {
+      const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
+      const normalized: SavedConnectionProfile = {
+        ...input,
+        id: input.id || `conn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: input.name.trim() || (input.type === 'coder' ? input.coderWorkspaceName || 'Coder 连接' : input.endpoint || '直连 ACP'),
+        coderServerUrl: input.coderServerUrl ? normalizeCoderBaseUrl(input.coderServerUrl) : undefined,
+        updatedAt: now,
+      };
+      const cur = savedConnectionsRef.current;
+      const idx = cur.findIndex((p) => p.id === normalized.id);
+      const next = idx >= 0 ? cur.map((p, i) => (i === idx ? normalized : p)) : [normalized, ...cur];
+      persistConnections(next);
+      return normalized;
+    },
+    [persistConnections],
+  );
+
+  const deleteConnectionProfile = useCallback(
+    async (id: string) => {
+      const next = savedConnectionsRef.current.filter((p) => p.id !== id);
+      persistConnections(next);
+      if (activeProfileId === id) setActiveProfileId(null);
+      triggerHaptic('medium');
+      showToast('已删除保存的连接', 'amber');
+    },
+    [activeProfileId, persistConnections, showToast, triggerHaptic],
+  );
 
   const mapCoderWorkspacesToProjects = useCallback((items: CoderWorkspaceItem[]): WorkspaceProject[] => {
     return items.map((item) => ({
@@ -1571,6 +1622,23 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           mode: 'coder-pty',
           coderWorkspaceId: wsItem.id,
         } satisfies StoredLastConnection);
+
+        // Auto-upsert this Coder workspace into savedConnections so it's always reusable
+        const existingCoderProf = savedConnectionsRef.current.find(
+          (p) =>
+            p.type === 'coder' &&
+            normalizeCoderBaseUrl(p.coderServerUrl || '') === normalizeCoderBaseUrl(cfg.serverUrl) &&
+            (p.coderWorkspaceId === wsItem.id || !p.coderWorkspaceId),
+        );
+        saveConnectionProfile({
+          id: existingCoderProf?.id,
+          name: existingCoderProf?.name || `Coder · ${wsItem.name}`,
+          type: 'coder',
+          coderServerUrl: cfg.serverUrl,
+          coderSessionToken: cfg.sessionToken,
+          coderWorkspaceId: wsItem.id,
+          coderWorkspaceName: wsItem.name,
+        }).then((saved) => setActiveProfileId(saved.id));
         setConnectionMode('coder-pty');
         connectionModeRef.current = 'coder-pty';
         setEndpoint(ptyUrl);
@@ -2314,6 +2382,7 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         storedLaunchOpts,
         storedModelPref,
         storedFontScale,
+        storedProfiles,
       ] = await Promise.all([
         loadStoredCoderConfig(),
         loadStoredJson<StoredLastConnection>(LAST_CONN_STORAGE_KEY),
@@ -2322,7 +2391,41 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         loadStoredJson<AcpLaunchOptions>(LAUNCH_OPTS_STORAGE_KEY),
         loadStoredJson<StoredModelPreference>(MODEL_PREF_STORAGE_KEY),
         loadStoredJson<ChatFontScale>(CHAT_FONT_SCALE_STORAGE_KEY),
+        loadStoredJson<SavedConnectionProfile[]>(SAVED_CONNECTIONS_STORAGE_KEY),
       ]);
+      if (storedProfiles && Array.isArray(storedProfiles) && storedProfiles.length > 0) {
+        savedConnectionsRef.current = storedProfiles;
+        setSavedConnections(storedProfiles);
+      } else {
+        // Migrate existing single config into savedConnections on first launch
+        const migrated: SavedConnectionProfile[] = [];
+        const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
+        if (storedCoder?.serverUrl && storedCoder.sessionToken) {
+          migrated.push({
+            id: 'conn-migrated-coder',
+            name: '默认 Coder 连接',
+            type: 'coder',
+            coderServerUrl: storedCoder.serverUrl,
+            coderSessionToken: storedCoder.sessionToken,
+            coderWorkspaceId: lastConn?.coderWorkspaceId,
+            updatedAt: now,
+          });
+        }
+        if (lastConn && lastConn.mode !== 'coder-pty' && lastConn.endpoint) {
+          migrated.push({
+            id: 'conn-migrated-direct',
+            name: `${lastConn.mode.toUpperCase()} 桥接`,
+            type: 'direct',
+            mode: lastConn.mode,
+            endpoint: lastConn.endpoint,
+            token: lastConn.token,
+            updatedAt: now,
+          });
+        }
+        if (migrated.length > 0) {
+          persistConnections(migrated);
+        }
+      }
       if (storedFontScale && ['compact', 'normal', 'large'].includes(storedFontScale)) {
         setChatFontScaleState(storedFontScale);
       }
@@ -3302,11 +3405,63 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         endpoint: nextEndpoint,
         token,
       } satisfies StoredLastConnection);
+
+      // Auto-upsert this direct endpoint into savedConnections
+      const existingDirect = savedConnectionsRef.current.find(
+        (p) => p.type === 'direct' && p.endpoint === nextEndpoint && p.mode === mode,
+      );
+      saveConnectionProfile({
+        id: existingDirect?.id,
+        name: existingDirect?.name || `${mode.toUpperCase()} · ${nextEndpoint.replace(/^wss?:\/\//, '').slice(0, 22)}`,
+        type: 'direct',
+        mode,
+        endpoint: nextEndpoint,
+        token,
+      }).then((saved) => setActiveProfileId(saved.id));
+
       clientRef.current.updateConfig({ mode, endpoint: nextEndpoint, token, headers: undefined });
       clientRef.current.connect();
       showToast(`正在连接 ${nextEndpoint}`, 'blue');
     },
-    [showToast],
+    [saveConnectionProfile, showToast],
+  );
+
+  const connectSavedProfile = useCallback(
+    async (id: string) => {
+      const profile = savedConnectionsRef.current.find((p) => p.id === id);
+      if (!profile) return;
+      triggerHaptic('medium');
+      setActiveProfileId(profile.id);
+
+      if (profile.type === 'direct' && profile.endpoint) {
+        updateConnection(profile.mode || 'websocket', profile.endpoint, profile.token);
+        return;
+      }
+
+      if (profile.type === 'coder' && profile.coderServerUrl && profile.coderSessionToken) {
+        const nextCfg: CoderPluginConfig = {
+          enabled: true,
+          serverUrl: normalizeCoderBaseUrl(profile.coderServerUrl),
+          sessionToken: profile.coderSessionToken,
+          autoStartStopped: coderConfigRef.current.autoStartStopped,
+        };
+        setCoderConfig(nextCfg);
+        coderConfigRef.current = nextCfg;
+        await saveStoredCoderConfig(nextCfg);
+        showToast(`正在切换至「${profile.name}」...`, 'blue');
+        const list = await refreshCoderWorkspaces(nextCfg);
+        const target =
+          (profile.coderWorkspaceId && list.find((w) => w.id === profile.coderWorkspaceId)) ||
+          list.find((w) => w.buildStatus === 'running') ||
+          list[0];
+        if (target) {
+          await connectCoderWorkspace(target);
+        } else {
+          setIsCoderSheetOpen(true);
+        }
+      }
+    },
+    [connectCoderWorkspace, refreshCoderWorkspaces, showToast, triggerHaptic, updateConnection],
   );
 
   const reconnect = useCallback(() => {
@@ -3387,6 +3542,11 @@ export const AcpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     applyModelAndEffort,
     setHapticsEnabled,
     updateConnection,
+    savedConnections,
+    activeProfileId,
+    saveConnectionProfile,
+    deleteConnectionProfile,
+    connectSavedProfile,
     reconnect,
     authenticateAcp,
     refreshWorkspaceData,
