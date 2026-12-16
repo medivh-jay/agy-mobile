@@ -25,6 +25,22 @@ interface SshNativeInterface {
   writeAcpStream(streamId: string, data: string): Promise<boolean>;
   closeAcpStream(streamId: string): void;
   saveBase64ToDownloads(fileName: string, mimeType: string | null, base64Data: string): Promise<string>;
+  downloadSftpToDownloads(
+    downloadId: string,
+    host: string,
+    port: number,
+    username: string,
+    password: string | null,
+    privateKey: string | null,
+    passphrase: string | null,
+    remotePath: string,
+    fileName: string,
+    mimeType: string | null,
+  ): Promise<string>;
+  beginLocalDownload(downloadId: string, fileName: string, mimeType: string | null): Promise<string>;
+  appendLocalDownloadBase64(downloadId: string, base64Chunk: string): Promise<number>;
+  finishLocalDownload(downloadId: string): Promise<string>;
+  abortLocalDownload(downloadId: string): void;
 }
 
 const SshNative: SshNativeInterface | undefined = NativeModules.SshNative;
@@ -145,4 +161,76 @@ export async function saveBase64ToLocalDownloads(
     throw new Error('当前平台暂不支持直接保存到系统下载目录');
   }
   return SshNative.saveBase64ToDownloads(fileName, mimeType || 'application/octet-stream', base64Data);
+}
+
+export async function downloadSftpFileToDownloads(
+  cfg: SshConnectionConfig,
+  remotePath: string,
+  fileName: string,
+  mimeType: string,
+  onProgress?: (percent: number, bytesWritten: number, totalBytes: number) => void,
+): Promise<string> {
+  if (!SshNative?.downloadSftpToDownloads) {
+    throw new Error('当前平台暂不支持 SFTP 流式下载');
+  }
+  const downloadId = `sftp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const emitter = getSshEventEmitter();
+  const sub =
+    emitter && onProgress
+      ? emitter.addListener('fileDownloadProgress', (rawEv: unknown) => {
+          const ev = rawEv as { downloadId?: string; bytesWritten?: number; totalBytes?: number; percent?: number };
+          if (ev.downloadId === downloadId) {
+            onProgress(ev.percent ?? -1, ev.bytesWritten ?? 0, ev.totalBytes ?? -1);
+          }
+        })
+      : null;
+
+  try {
+    return await SshNative.downloadSftpToDownloads(
+      downloadId,
+      cfg.host.trim(),
+      cfg.port || 22,
+      cfg.username.trim(),
+      cfg.authType === 'password' ? cfg.password ?? '' : null,
+      cfg.authType === 'key' ? cfg.privateKey ?? '' : null,
+      cfg.authType === 'key' ? cfg.passphrase ?? null : null,
+      remotePath,
+      fileName,
+      mimeType || 'application/octet-stream',
+    );
+  } finally {
+    sub?.remove();
+  }
+}
+
+export async function beginNativeLocalDownload(
+  downloadId: string,
+  fileName: string,
+  mimeType: string,
+): Promise<string> {
+  if (!SshNative?.beginLocalDownload) {
+    throw new Error('当前平台暂不支持流式保存到本地');
+  }
+  return SshNative.beginLocalDownload(downloadId, fileName, mimeType || 'application/octet-stream');
+}
+
+export async function appendNativeLocalDownloadBase64(
+  downloadId: string,
+  base64Chunk: string,
+): Promise<number> {
+  if (!SshNative?.appendLocalDownloadBase64) {
+    throw new Error('当前平台暂不支持流式写入');
+  }
+  return SshNative.appendLocalDownloadBase64(downloadId, base64Chunk);
+}
+
+export async function finishNativeLocalDownload(downloadId: string): Promise<string> {
+  if (!SshNative?.finishLocalDownload) {
+    throw new Error('当前平台暂不支持完成保存');
+  }
+  return SshNative.finishLocalDownload(downloadId);
+}
+
+export function abortNativeLocalDownload(downloadId: string): void {
+  SshNative?.abortLocalDownload?.(downloadId);
 }

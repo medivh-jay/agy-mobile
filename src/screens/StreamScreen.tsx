@@ -68,18 +68,14 @@ function formatModelLabel(raw?: string): string {
     .replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
-function getLiveThoughtPreview(raw?: string, streaming = false): string {
+function getLiveThoughtPreview(raw?: string): string {
   if (!raw) return '';
   const lines = raw
     .split(/\r?\n+/)
     .map((l) => l.replace(/^[\s#>*\-•`]+/, '').replace(/\*\*/g, '').trim())
     .filter(Boolean);
   if (lines.length === 0) return '';
-  const latest = lines[lines.length - 1];
-  if (streaming && latest.length > 34) {
-    return `…${latest.slice(-34)}`;
-  }
-  return latest.length > 44 ? `${latest.slice(0, 44)}…` : latest;
+  return lines[lines.length - 1];
 }
 
 const StreamingRainbowFrame: React.FC<{
@@ -176,9 +172,12 @@ const AssistantTurnCard: React.FC<{
   };
 
   const toolCalls = ev.toolCalls ?? [];
-  const hasRunningTool = toolCalls.some((t) => t.status === 'running');
+  const runningTool = [...toolCalls].reverse().find((t) => t.status === 'running');
+  const latestTool = runningTool ?? toolCalls[toolCalls.length - 1];
+  const hasRunningTool = Boolean(runningTool);
   const errorCount = toolCalls.filter((t) => t.status === 'error').length;
   const isStreamingCard = Boolean(ev.isStreaming || ev.statusChip?.label === '流式输出中');
+  const isStreamingThought = isStreamingCard && !ev.message;
   const displayChip = ev.statusChip?.label === '流式输出中' ? undefined : ev.statusChip;
 
   return (
@@ -211,12 +210,18 @@ const AssistantTurnCard: React.FC<{
           >
             <Brain size={13} color={colors.purple} />
             <Text style={styles.accordionTitle} numberOfLines={1}>
-              {isStreamingCard && !ev.message ? '思考中' : '思考过程'}
+              {isStreamingThought ? '思考中' : '思考过程'}
             </Text>
-            {!thoughtOpen && (
-              <Text style={styles.accordionPreview} numberOfLines={1}>
-                {getLiveThoughtPreview(ev.thinking, isStreamingCard && !ev.message)}
+            {!thoughtOpen ? (
+              <Text
+                style={styles.accordionPreview}
+                numberOfLines={1}
+                ellipsizeMode={isStreamingThought ? 'head' : 'tail'}
+              >
+                {getLiveThoughtPreview(ev.thinking)}
               </Text>
+            ) : (
+              <View style={{ flex: 1 }} />
             )}
             {thoughtOpen ? (
               <ChevronDown size={14} color={colors.textMuted} />
@@ -250,12 +255,37 @@ const AssistantTurnCard: React.FC<{
             ) : (
               <CheckCircle2 size={13} color={colors.emerald} />
             )}
-            <Text style={styles.accordionTitle}>
-              {hasRunningTool
-                ? `正在执行工具 (${toolCalls.length})`
-                : `已执行 ${toolCalls.length} 个步骤${errorCount > 0 ? ` · ${errorCount} 异常` : ''}`}
-            </Text>
-            <View style={{ flex: 1 }} />
+            {hasRunningTool ? (
+              <>
+                <Text
+                  style={styles.accordionLiveCmd}
+                  numberOfLines={1}
+                  ellipsizeMode="tail"
+                >
+                  {runningTool?.summary || `正在执行工具 (${toolCalls.length})`}
+                </Text>
+                {toolCalls.length > 1 && (
+                  <Text style={styles.accordionStepBadge}>{toolCalls.length}</Text>
+                )}
+              </>
+            ) : (
+              <>
+                <Text style={styles.accordionTitle} numberOfLines={1}>
+                  {`已执行 ${toolCalls.length} 个步骤${errorCount > 0 ? ` · ${errorCount} 异常` : ''}`}
+                </Text>
+                {!toolsOpen && latestTool?.summary ? (
+                  <Text
+                    style={styles.accordionToolPreview}
+                    numberOfLines={1}
+                    ellipsizeMode="tail"
+                  >
+                    {latestTool.summary}
+                  </Text>
+                ) : (
+                  <View style={{ flex: 1 }} />
+                )}
+              </>
+            )}
             {toolsOpen ? (
               <ChevronDown size={14} color={colors.textMuted} />
             ) : (
@@ -706,9 +736,35 @@ const styles = StyleSheet.create({
   },
   accordionPreview: {
     flex: 1,
+    minWidth: 0,
     color: colors.textMuted,
     fontSize: 11,
     fontStyle: 'italic',
+  },
+  accordionLiveCmd: {
+    flex: 1,
+    minWidth: 0,
+    color: colors.cyanBright,
+    fontFamily: monoFont,
+    fontSize: 11.5,
+    fontWeight: '600',
+  },
+  accordionToolPreview: {
+    flex: 1,
+    minWidth: 0,
+    color: colors.textMuted,
+    fontFamily: monoFont,
+    fontSize: 11,
+  },
+  accordionStepBadge: {
+    color: colors.textMuted,
+    fontFamily: monoFont,
+    fontSize: 10.5,
+    fontWeight: '700',
+    backgroundColor: colors.bgElevated,
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: 6,
   },
   thoughtBody: {
     borderTopWidth: 1,

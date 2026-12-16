@@ -141,14 +141,17 @@ export const WorkspacePanelScreen: React.FC = () => {
   const [editDraft, setEditDraft] = useState('');
   const [savingFile, setSavingFile] = useState(false);
   const [downloadingFile, setDownloadingFile] = useState(false);
+  const [downloadPercent, setDownloadPercent] = useState<number | null>(null);
 
   const handleDownloadFile = async () => {
     if (!openedFilePath || downloadingFile) return;
     setDownloadingFile(true);
+    setDownloadPercent(0);
     try {
-      await downloadWorkspaceFile(openedFilePath);
+      await downloadWorkspaceFile(openedFilePath, (pct) => setDownloadPercent(pct));
     } finally {
       setDownloadingFile(false);
+      setDownloadPercent(null);
     }
   };
 
@@ -718,7 +721,9 @@ export const WorkspacePanelScreen: React.FC = () => {
                       )}
                       <Text style={styles.downloadLocalBtnText}>
                         {downloadingFile
-                          ? '正在下载到手机...'
+                          ? downloadPercent !== null && downloadPercent > 0
+                            ? `正在下载到手机 ${downloadPercent}%...`
+                            : '正在连接并下载...'
                           : filePreview?.sizeBytes
                             ? `保存到本地 (${filePreview.sizeBytes >= 1024 * 1024 ? `${(filePreview.sizeBytes / (1024 * 1024)).toFixed(1)} MB` : filePreview.sizeBytes >= 1024 ? `${(filePreview.sizeBytes / 1024).toFixed(1)} KB` : `${filePreview.sizeBytes} B`})`
                             : '保存到本地'}

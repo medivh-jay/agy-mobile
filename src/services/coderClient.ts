@@ -843,6 +843,126 @@ export async function readRemoteFileContent(
   return runCoderPtyCommand(baseUrl, token, agentId, script, 12000);
 }
 
+export interface RemoteFileStatResult {
+  absPath: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+}
+
+export async function statRemoteFile(
+  baseUrl: string,
+  token: string,
+  agentId: string,
+  cwd: string,
+  relPath: string,
+): Promise<RemoteFileStatResult> {
+  const safeCwd = (cwd || '/home/coder').replace(/'/g, "'\\''");
+  const pyCode = [
+    'import json, mimetypes, os, sys',
+    `target = os.path.abspath(os.path.join(${JSON.stringify(cwd || '/home/coder')}, ${JSON.stringify(relPath.replace(/^\/+/, ''))}))`,
+    'if not os.path.isfile(target):',
+    '  print("__STAT_ERR__文件不存在或不是普通文件")',
+    '  sys.exit(0)',
+    'mime, _ = mimetypes.guess_type(target)',
+    'print("__STAT_OK__" + json.dumps({"absPath": target, "fileName": os.path.basename(target), "mimeType": mime or "application/octet-stream", "sizeBytes": os.path.getsize(target)}, ensure_ascii=False))',
+  ].join('\n');
+
+  const bytes = encodeUtf8(pyCode);
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  let b64 = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i];
+    const b = i + 1 < bytes.length ? bytes[i + 1] : 0;
+    const c = i + 2 < bytes.length ? bytes[i + 2] : 0;
+    b64 += chars[a >> 2];
+    b64 += chars[((a & 3) << 4) | (b >> 4)];
+    b64 += i + 1 < bytes.length ? chars[((b & 15) << 2) | (c >> 6)] : '=';
+    b64 += i + 2 < bytes.length ? chars[c & 63] : '=';
+  }
+
+  const raw = await runCoderPtyCommand(
+    baseUrl,
+    token,
+    agentId,
+    `cd '${safeCwd}' 2>/dev/null; echo '${b64}' | base64 -d | python3`,
+    12000,
+  );
+  const errMatch = raw.match(/__STAT_ERR__(.*)/);
+  if (errMatch) throw new Error(errMatch[1].trim());
+  const okMatch = raw.match(/__STAT_OK__(.*)/);
+  if (okMatch) {
+    return JSON.parse(okMatch[1].trim()) as RemoteFileStatResult;
+  }
+  // Fallback without python3
+  const cleanRel = relPath.replace(/^\/+/, '');
+  const absPath = `${(cwd || '/home/coder').replace(/\/+$/, '')}/${cleanRel}`;
+  return {
+    absPath,
+    fileName: cleanRel.split('/').pop() || 'download',
+    mimeType: 'application/octet-stream',
+    sizeBytes: -1,
+  };
+}
+
+export async function readRemoteFileChunkBase64(
+  baseUrl: string,
+  token: string,
+  agentId: string,
+  absPath: string,
+  offset: number,
+  length: number,
+): Promise<{ base64: string; eof: boolean }> {
+  const pyCode = [
+    'import base64, os',
+    `p = ${JSON.stringify(absPath)}`,
+    `off = ${Math.max(0, Math.floor(offset))}`,
+    `ln = ${Math.max(1, Math.floor(length))}`,
+    'with open(p, "rb") as f:',
+    '  f.seek(off)',
+    '  chunk = f.read(ln)',
+    '  eof = len(chunk) < ln',
+    'print("__CHK_EOF__" + ("1" if eof else "0"))',
+    'print("__CHK_START__")',
+    'print(base64.b64encode(chunk).decode("ascii"))',
+    'print("__CHK_END__")',
+  ].join('\n');
+
+  const bytes = encodeUtf8(pyCode);
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  let b64 = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i];
+    const b = i + 1 < bytes.length ? bytes[i + 1] : 0;
+    const c = i + 2 < bytes.length ? bytes[i + 2] : 0;
+    b64 += chars[a >> 2];
+    b64 += chars[((a & 3) << 4) | (b >> 4)];
+    b64 += i + 1 < bytes.length ? chars[((b & 15) << 2) | (c >> 6)] : '=';
+    b64 += i + 2 < bytes.length ? chars[c & 63] : '=';
+  }
+
+  const raw = await runCoderPtyCommand(
+    baseUrl,
+    token,
+    agentId,
+    `echo '${b64}' | base64 -d | python3`,
+    25000,
+  );
+  const startIdx = raw.indexOf('__CHK_START__');
+  const endIdx = raw.indexOf('__CHK_END__');
+  if (startIdx < 0 || endIdx <= startIdx) {
+    throw new Error('读取远端文件分片失败');
+  }
+  const chunkB64 = raw
+    .slice(startIdx + '__CHK_START__'.length, endIdx)
+    .replace(/[^A-Za-z0-9+/=]/g, '');
+  const eofMatch = raw.match(/__CHK_EOF__([01])/);
+  return {
+    base64: chunkB64,
+    eof: eofMatch ? eofMatch[1] === '1' : chunkB64.length === 0,
+  };
+}
+
 export interface RemoteFileDownloadResult {
   fileName: string;
   mimeType: string;
