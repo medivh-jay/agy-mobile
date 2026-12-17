@@ -351,8 +351,15 @@ export class AgyAcpClient {
     }
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     if (this.config.mode === 'coder-pty') {
-      // Coder PTY WebSocket expects binary frame containing JSON `{ data: "..." }`
-      this.ws.send(encodeUtf8(JSON.stringify({ data: `${serialized}\n` })));
+      // Coder PTY WebSocket enforces a per-frame size limit (sending multi-MB payloads like
+      // 4 base64 images in a single frame triggers WS 1009 Message Too Big and drops the connection).
+      // Split into 16 KB chunks — the remote stdin stream reassembles up to the trailing `\n`.
+      const line = `${serialized}\n`;
+      const CHUNK_CHARS = 16384;
+      for (let i = 0; i < line.length; i += CHUNK_CHARS) {
+        const slice = line.slice(i, i + CHUNK_CHARS);
+        this.ws.send(encodeUtf8(JSON.stringify({ data: slice })));
+      }
     } else {
       this.ws.send(serialized);
     }
