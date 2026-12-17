@@ -2,6 +2,12 @@
 
 基于 **Antigravity `agy acp`（Agent Client Protocol v1）** 协议构建的现代化移动端客户端，采用 **Thumb-First（拇指优先）单手流式工作台** 设计，让你在手机端直接通过 **Coder Workspace** 或 **原生 SSH** 远程连接开发机，随时随地与 AI 编程智能体协作、审查代码 Diff、审批工具权限、浏览下载远端文件与管理 MCP / 插件生态。
 
+## 界面预览
+
+| 工作台 (Hub) | 任务流 (Stream) | 面板 (Panel) | 工具与 MCP (Tools) | 设置 (Settings) |
+| :---: | :---: | :---: | :---: | :---: |
+| <img src="docs/screenshots/01-hub.jpg" width="180" alt="工作台" /> | <img src="docs/screenshots/02-stream.jpg" width="180" alt="任务流" /> | <img src="docs/screenshots/03-panel.jpg" width="180" alt="面板" /> | <img src="docs/screenshots/04-tools.jpg" width="180" alt="工具与 MCP" /> | <img src="docs/screenshots/05-settings.jpg" width="180" alt="设置" /> |
+
 ---
 
 ## 核心特性
